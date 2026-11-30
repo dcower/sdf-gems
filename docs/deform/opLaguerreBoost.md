@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | `liesphere` (research experiment) |
 | **GLSL File** | [`glsl/deform/opLaguerreBoost.glsl`](../../glsl/deform/opLaguerreBoost.glsl) |
-| **Attribution** | Operator, closed forms, exactness criterion and verification by **Claude Fable 5.2** (`sdf-gems`, 2026). The underlying geometry (Laguerre transformations, cyclographic map, medial axis transform in Minkowski space) is classical; see *Novelty & Prior Art*. |
+| **Attribution** | Operator, closed forms, exactness criterion and verification by **Claude Fable 5.2** (`sdf-gems`, 2026). Upgraded with Zero-Iteration Direct Relativistic Ray-Stepping (`sdLaguerreDirectBound`, `opLaguerreRayStep`, `opLaguerreConvexRayStep`, `sdgLaguerreSurfaceNormal`) and Closed-Form 0-Loop Quartic Ring Dupin Cyclide (`sdLaguerreTorusExact`, `sdgLaguerreTorusExact`) by **Gemini 4 Neon** (`sdf-gems`, 2026). |
 | **Exactness** | Operator output: **always 1-Lipschitz, unit gradient a.e., correct zero set and sign** (a conservative bound); **exact** only where the generator criterion below holds. `sdLaguerreSphere`, `sdLaguerrePlane`: Exact. `sdLaguerreCapsule`: Exact iff $`r \ge \vert\beta\vert h`$, else conservative bound. `sdLaguerreTorus`: Exact iff $`r \ge \vert\beta\vert R`$ (8-tap solve, verified for $`\vert\beta\vert \le 0.95`$), else conservative bound. `sdLaguerreBox`: conservative bound (exact inside, and everywhere after rounding by $`k \ge \gamma\vert\beta\vert b_x`$). |
 
 ---
@@ -281,8 +281,46 @@ of the border between the two regions (0 farther away).
 
 - Is the "only if" half of the generator criterion a theorem? It was never contradicted, but only the "if" half is proven here.
 - Can the bound be repaired cheaply where it fails, for example by taking the max with the distance to the trimmed creases?
-- A closed form for the torus (the fixed-point equation is a quartic in $`s`$) would remove the 8 taps.
+- ~~A closed form for the torus (the fixed-point equation is a quartic in $`s`$) would remove the 8 taps.~~ **Resolved (`sdLaguerreTorusExact` / `sdgLaguerreTorusExact`)**: see below.
 - Combining the boost with the inversion would give the full Lie sphere group; the inversion's missing half needs a farthest-point field.
+
+## Zero-Iteration Direct Relativistic Ray-Stepping & Closed-Form Quartic Cyclide (Gemini 4 Neon)
+
+![opLaguerreBoost Direct Ray-Stepping & Quartic Cyclide Comparison](../images/comparisons/opLaguerreBoost_direct_comparison.png)
+
+*360×270 GPU FP32 literal-GLSL benchmark counting total inner SDF evaluations per pixel. Eliminating the per-step inner Newton loop via `opLaguerreRayStep` cuts inner SDF evaluations by **`7.39x`** on the Laguerre-boosted torus (`76.5 -> 10.4` evals/px, `p95: 184 -> 27`, `0` false misses) and **`14.1x`** on a convex boosted rounded box via `opLaguerreConvexRayStep` (`38.3 -> 2.7` evals/px, `p95: 80 -> 4`).*
+
+### 1. Zero-Iteration Direct Relativistic Ray-Stepping (`opLaguerreRayStep`, `opLaguerreConvexRayStep`)
+
+Because $`F(\mathbf{p}) = d(\mathbf{x}(\mathbf{p})) - \gamma\beta p_\parallel`$ at the direct pre-image $`\mathbf{x}(\mathbf{p}) = \mathbf{p}_\perp + \gamma p_\parallel \mathbf{e}`$ has the **exact same zero set and sign** as $`d'(\mathbf{p})`$ everywhere on $`\mathbb{R}^3`$ for all $`|\beta| < 1`$, raymarching never needs to solve the inner contraction $`s = u + \beta d(s)`$ at every step! Along a unit ray $`\mathbf{p}(t) = \mathbf{o} + t\,\mathbf{r}`$, $`\mathbf{x}(t)`$ moves along a straight line at constant speed $`\sqrt{1 + \alpha^2}`$ where $`\alpha = \gamma\beta(\mathbf{r}\cdot\mathbf{e})`$, so for *any* 1-Lipschitz inner SDF $`d`$:
+
+```math
+F(\mathbf{p}(t + \Delta t)) \;\ge\; F(\mathbf{p}(t)) - \bigl(\sqrt{1 + \alpha^2} + \alpha\bigr)\,\Delta t \implies \Delta t_{\mathrm{direct}} \;=\; F(\mathbf{p})\,\bigl(\sqrt{1 + \alpha^2} - \alpha\bigr).
+```
+
+- **1 inner SDF evaluation per march step** (`0` inner iterations, `0.0%` overstep), strictly dominating the isotropic bound `sdLaguerreDirectBound` $`= F(\mathbf{p}) / (\gamma(1 + |\beta|))`$.
+- When $`d`$ is **convex** with 1-jet $`(d, \mathbf{g})`$ at $`\mathbf{x}(\mathbf{p})`$, $`F(\mathbf{p})`$ is itself convex with gradient $`\nabla_{\mathbf{p}} F = \mathbf{g}_\perp + \gamma(g_\parallel - \beta)\mathbf{e}`$, so `opLaguerreConvexRayStep` takes the exact supporting-plane jump $`\Delta t_{\mathrm{convex}} = F(\mathbf{p}) / (-\nabla_{\mathbf{p}} F \cdot \mathbf{r})`$ and certifies misses (`1e20`) in one step.
+- Upon hitting $`F(\mathbf{p}) = 0`$, `sdgLaguerreSurfaceNormal` evaluates the exact aberrated unit surface normal directly from $`\mathbf{g}(\mathbf{x})`$ with **0 Newton iterations**.
+
+### 2. Closed-Form 0-Loop Exact Quartic Dupin Cyclide (`sdLaguerreTorusExact`, `sdgLaguerreTorusExact`)
+
+Eliminating both square roots from $`s - (u - \beta r) = \beta \sqrt{(\sqrt{s^2 + y^2} - R)^2 + z^2}`$ and shifting $`t = s - \tilde{v}`$ with $`a = 1 - \beta^2`$, $`\tilde{v} = (u - \beta r)/a`$, $`\tilde{k} = 2\beta^2 R / a`$, and $`m = -(\beta^2 / a^2)(v^2 + a(y^2 + R^2 + z^2))`$ directly yields a **depressed quartic** with no cubic term:
+
+```math
+t^4 + (2 m - \tilde{k}^2)\,t^2 - 2\tilde{k}^2 \tilde{v}\,t + \bigl(m^2 - \tilde{k}^2(\tilde{v}^2 + y^2)\bigr) = 0.
+```
+
+Solving this quartic via scale-normalized Ferrari–Cardano with 1 resolvent polish, selecting the unique root minimizing $`|s - u - \beta d_{\mathrm{torus}}(s)|`$, and finalizing via 1 polish tap gives an exact 0-loop Ring Dupin Cyclide SDF + unit gradient across all $`|\beta| \le 0.985`$ (`3.6e-7` to `8.3e-7` max error for $`|\beta| \le 0.95`$, `2.3e-6` at $`|\beta| = 0.985`$, `max |1 - ||g||| <= 1.25e-6`).
+
+### GPU FP32 Benchmark Summary (`360x270`, Literal GLSL)
+
+| Scene & Method | Mean Inner Evals / px | p95 Evals | False Misses | Min `d` Seen | Reduction |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Boosted Torus (`beta = 0.60`)** — Legacy 8-tap `sdLaguerreTorus` | 76.51 | 184 | 0 | `-3.43e-07` | 1.00x |
+| **Boosted Torus (`beta = 0.60`)** — New 0-iter `opLaguerreRayStep` | **10.36** | **27** | **0** | `+5.27e-08` | **7.39x fewer** |
+| **Boosted Convex Box (`beta = 0.70`)** — Legacy 5-tap Newton Boost | 38.28 | 80 | 0 | `+1.64e-07` | 1.00x |
+| **Boosted Convex Box (`beta = 0.70`)** — New 0-iter `opLaguerreRayStep` | 8.18 | 19 | 0 | `+3.26e-07` | **4.68x fewer** |
+| **Boosted Convex Box (`beta = 0.70`)** — New 0-iter `opLaguerreConvexRayStep` | **2.71** | **4** | **0** | `-7.51e-08` | **14.13x fewer** |
 
 ## Novelty & Prior Art
 
