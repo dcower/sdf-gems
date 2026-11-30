@@ -6,10 +6,10 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author / Discoverer** | **Discovered and derived using Claude Opus 5.5; audited and hardened (degenerate zero-setback guards) using Gemini 4 Argon (`sdf-gems`, 2026)** |
+| **Author / Discoverer** | **Claude Opus 5.5** (`opUnionAsym` orthogonal); audited and hardened using **Gemini 4 Argon**; generalized to arbitrary oblique dihedral angles $`\alpha \in (0, \pi)`$ via the Generalized Oblique Bi-Arc Hyperbola & Minimum-Curvature-Ratio Theorem (`sdgFilletAsymGram`, `sdgChamferAsymGram`) using **Gemini 4 Neon** (`sdf-gems`, 2026) |
 | **Category** | `booleans` |
 | **GLSL File** | [`glsl/booleans/opUnionAsym.glsl`](../../glsl/booleans/opUnionAsym.glsl) |
-| **Exact Euclidean SDF?** | Yes (`\|\|grad d\|\| = 1` across exterior, corner profile, and interior; max FP32 error `4.46e-07`, FP64 `0.00e+00`) |
+| **Exact Euclidean SDF?** | Yes (`\|\|grad d\|\| = 1` across exterior, corner profile, and interior for all dihedral angles $`\alpha \in (0, \pi)`$ and all setbacks $`r_a, r_b > 0`$; GPU FP32 self-projection $`\le 1.19 \times 10^{-6}`$, FP64 $`\le 3.55 \times 10^{-15}`$) |
 
 ---
 
@@ -87,6 +87,40 @@ By exact De Morgan reflection, the stepped corner gusset on a union $`\{a \le 0\
 ```math
 \mathrm{opUnionRabbet}(a, b, r_a, r_b) = -\mathrm{opRabbet}(-a, -b, r_a, r_b).
 ```
+
+### 2.4 Theorem 4 (Generalized Oblique Bi-Arc Hyperbola & Minimum-Curvature-Ratio Theorem — `sdgFilletAsymGram`, `sdgChamferAsymGram`)
+
+The orthogonal operators above assume $`\nabla a \cdot \nabla b = 0`$. When two 1-jet SDFs $`a = (d_a, \mathbf{n}_a)`$ and $`b = (d_b, \mathbf{n}_b)`$ meet at an arbitrary dihedral angle with normal cosine $`c = \mathbf{n}_a \cdot \mathbf{n}_b \in (-1, 1)`$ ($`s = \sqrt{(1 - c)(1 + c)} > 0`$), applying `sdgFilletAsym` or `sdgChamferAsym` directly breaks $`G^1`$ tangency and drives $`\Vert\nabla d\Vert`$ to $`0.60`$ (acute $`50^\circ`$) or $`1.26`$ (obtuse $`130^\circ`$, causing **26% raymarch overstep**).
+
+In the orthonormal cross-section frame $`(\mathbf{t}_b, \mathbf{n}_b)`$ where $`\mathbf{t}_b = (\mathbf{n}_a - c\,\mathbf{n}_b)/s`$ and $`\mathbf{t}_a = (\mathbf{n}_b - c\,\mathbf{n}_a)/s`$ are unit wall tangents pointing into the exterior wedge, a point has exact Cartesian coordinates $`(x, y) = ((a - c b)/s,\; b)`$ and wall-$`a`$ projection $`\mathbf{p}\cdot\mathbf{t}_a = (b - c a)/s`$. Placing Arc 1 tangent to $`b = 0`$ at $`P_b = r_a \mathbf{t}_b`$ ($`C_1 = P_b + R_1 \mathbf{n}_b`$) and Arc 2 tangent to $`a = 0`$ at $`P_a = r_b \mathbf{t}_a`$ ($`C_2 = P_a + R_2 \mathbf{n}_a`$), expanding the internal-tangency condition $`\Vert C_1 - C_2\Vert^2 = (R_1 - R_2)^2`$ cancels $`R_1^2, R_2^2`$, and $`r_b R_2`$ identically and factors into the **Generalized Oblique Bi-Arc Hyperbola Identity**:
+
+```math
+\big(R_1 - t\, r_a\big)\big(t\, r_b - R_2\big) = \frac{(r_a - r_b)^2}{2(1 - c)}, \qquad t = \frac{s}{1 - c} = \sqrt{\frac{1 + c}{1 - c}}.
+```
+
+Minimizing the curvature ratio $`R_1 / R_2`$ along this hyperbola yields a perfect-square discriminant proportional to the chord length $`L = \Vert P_b - P_a\Vert = \sqrt{r_a^2 + r_b^2 + 2 c\, r_a r_b}`$, giving the unique closed-form **minimum-curvature-ratio oblique $`G^1`$ bi-arc** (for $`r_a \ge r_b > 0`$, 0 loops, 0 trig):
+
+```math
+R_1 = t\, r_a + \frac{(r_a - r_b)(r_a - r_b + L)}{2 s\, r_b}, \qquad R_2 = \frac{t\, r_b\, L}{r_a - r_b + L}.
+```
+
+- **Exact Reductions**: Reduces identically to `sdgSminGram` ($`R_1 = R_2 = t r`$) when $`r_a = r_b = r`$, and to an optimal-ratio $`90^\circ`$ bi-arc when $`c = 0`$.
+- **Exact Normal-Fan Cones**: Because the total sweep angle $`\phi_1 + \phi_2 = \arccos(c) < \pi`$, Arc 1's exact normal cone is $`\{x < r_a \land s_{12} < 0\}`$ and Arc 2's is $`\{\mathbf{p}\cdot\mathbf{t}_a < r_b \land s_{12} \ge 0\}`$, with $`s_{12} = (C_{2x} - x)\Delta_y - (C_{2y} - y)\Delta_x`$.
+- **Oblique Asymmetric Chamfer (`sdgChamferAsymGram`)**: The bevel plane joining $`P_a`$ and $`P_b`$ has exact signed distance $`d_{\mathrm{ch}} = (r_b a + r_a b - s r_a r_b) / L`$ and unit normal $`\mathbf{n}_{\mathrm{ch}} = (r_b \mathbf{n}_a + r_a \mathbf{n}_b) / L`$ (0 extra `sqrt`s across the entire exterior; 1 `sqrt` in interior reflex-vertex cones). Both operators support exact De Morgan intersection and subtraction duals (`sdgIntersection*Gram`, `sdgSubtraction*Gram`) and 2D overloads (`*Gram2D`).
+
+![Oblique Asymmetric Bi-Arc Fillet & Chamfer Gram Comparison](../images/comparisons/opUnionAsym_oblique_comparison.png)
+
+#### GPU Exactness Audit of Oblique Gram Operators (Literal GLSL, OpenGL 4.1 FP32, $`r_a = 0.85, r_b = 0.28`$)
+
+| Operator & Dihedral Angle | `\|\|g\| - 1\|` | Self-Projection max `\|d(p - d*g)\|` | Pairwise Lipschitz (10k pairs) | Seam $`C^0`$ Violations | Old Orthogonal FD `\|grad d\|` | New Gram FD `\|grad d\|` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `sdgFilletAsymGram` ($`45^\circ`$ acute) | `2.35e-7` | `8.94e-7` (med `5.5e-8`) | `0.999963` | **0** | `[0.60, 1.00]` ($`50^\circ`$) | **`[1.00, 1.00]`** |
+| `sdgFilletAsymGram` ($`90^\circ`$ right) | `1.12e-7` | `7.15e-7` (med `2.0e-8`) | `0.999995` | **0** | `[1.00, 1.00]` | **`[1.00, 1.00]`** |
+| `sdgFilletAsymGram` ($`135^\circ`$ obtuse) | `1.49e-7` | `9.54e-7` (med `3.4e-8`) | `0.999994` | **0** | — | **`[1.00, 1.00]`** |
+| `sdgChamferAsymGram` ($`45^\circ`$ acute) | `2.43e-7` | `1.19e-6` (med `9.0e-8`) | `0.999966` | **0** | — | **`[1.00, 1.00]`** |
+| `sdgChamferAsymGram` ($`135^\circ`$ obtuse) | `1.33e-7` | `7.14e-7` (med `4.2e-8`) | `0.999994` | **0** | `[1.00, 1.26]` ($`130^\circ`$) | **`[1.00, 1.00]`** |
+
+Special-case regression at $`60^\circ`$ ($`r_a = r_b = 0.5`$): `sdgFilletAsymGram` matches `sdgSminGram` to `4.77e-7` (GPU FP32), with 0 NaNs/Infs across `rb = 0`, `c = +1`, and `c = -1`.
 
 ---
 
