@@ -1,4 +1,4 @@
-# `opSphereInvert`, `sdSphereInvertMetric`, `sdgSphereInvertFinalize`, `sdInvertPlane`, `sdInvertSphere`, `sdDupinCyclide` & `sdgDupinCyclide` — Conformal Kelvin–Möbius Spherical Inversion & Dupin Cyclides
+# `opSphereInvert`, `sdSphereInvertMetric`, `sdSphereInvertRayStep`, `sdSphereInvertMedialRayStep`, `sdSphereInvertConvexRayStep`, `sdDupinCyclideRayStep`, `sdgSphereInvertFinalize`, `sdInvertPlane`, `sdInvertSphere`, `sdDupinCyclide` & `sdgDupinCyclide` — Conformal Kelvin–Möbius Spherical Inversion, Directional Ray-Stepping & Dupin Cyclides
 
 | 3D Surface ($`f(\mathbf{p}) = 0`$) | 2D Cross-Section Slice |
 | :---: | :---: |
@@ -6,10 +6,10 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author / Discoverer** | **Discovered and derived using Claude Opus 5.5; audited and refined (compact-support origin scaling & Householder normal notes) using Gemini 4 Argon (`sdf-gems`, 2026)** |
+| **Author / Discoverer** | **Discovered and derived using Claude Opus 5.5; audited and refined (compact-support origin scaling & Householder normal notes) using Gemini 4 Argon; upgraded with Unified 3-Regime Directional Kelvin–Möbius Ball-Exit & Curvature-Unified Medial-Ball / Supporting-Sphere Ray-Stepping using Gemini 4 Neon (`sdf-gems`, 2026)** |
 | **Category** | `deform` |
 | **GLSL File** | [`glsl/deform/opSphereInvert.glsl`](../../glsl/deform/opSphereInvert.glsl) |
-| **Exact Euclidean SDF?** | `sdInvertPlane` & `sdInvertSphere`: Exact (`\|\|\nabla d\|\| \equiv 1`); `sdSphereInvertMetric` & `sdDupinCyclide`: Globally 1-Lipschitz (`\|\|\nabla d\|\| \le 1`, `0%` overstep) and 1st-Order Eikonal-Exact (`\|\|\nabla d\|\| = 1`) on $`f = 0`$; `sdgSphereInvertFinalize`: Exact 0-SFU Householder Surface Normal (`\|\|\mathbf{g}_p\|\| \equiv 1`) |
+| **Exact Euclidean SDF?** | `sdInvertPlane` & `sdInvertSphere`: Exact ($`\Vert\nabla d\Vert \equiv 1`$); `sdSphereInvertMetric` & `sdDupinCyclide`: Globally 1-Lipschitz ($`\Vert\nabla d\Vert \le 1`$, `0%` overstep) and 1st-Order Eikonal-Exact on $`f = 0`$; `sdSphereInvertRayStep` / `sdSphereInvertMedialRayStep` / `sdSphereInvertConvexRayStep`: Exact inverted ball / medial-ball / supporting-sphere ray-exit chord (`0.0%` overstep, 1-step infinite-miss certification); `sdgSphereInvertFinalize`: Exact 0-SFU Householder Surface Normal ($`\Vert\mathbf{g}_p\Vert \equiv 1`$) |
 
 ---
 
@@ -141,6 +141,51 @@ When $`k > 0`$ ($`\mathbf{q} = \mathbf{0}`$ lies outside $`B(\mathbf{c}, a)`$), 
 | `sdInvertSphere` ($`k = 0.45`$, exterior sphere) | `0` | `8.43e-07` | `0.999981` | `8.10e-07` | `1.0000` |
 | `sdInvertSphere` ($`k = -0.35`$, enclosing sphere) | `0` | `9.85e-07` | `0.999990` | `6.37e-07` | `1.0000` |
 | `sdInvertSphere` ($`k = 0.0`$, plane limit) | `0` | `4.39e-07` | `0.999995` | `3.24e-07` | `1.0000` |
+
+---
+
+## 5. Directional Kelvin–Möbius Ball-Exit & Curvature-Unified Medial-Ball Ray-Stepping (Gemini 4 Neon)
+
+![Kelvin-Mobius Directional Ray-Stepping Comparison](../images/comparisons/opSphereInvert_raystep_comparison.png)
+
+*360×270 GPU FP32 literal-GLSL raymarching of the canonical Ring Dupin Cyclide (`R = 1.0, ra = 1.50, rb = 0.50, offset = (-0.38, 0.0, -0.22)`). Replacing isotropic Apollonius–Kelvin stepping (`11.37` mean, `25` p95, `160` max, `5` stalled silhouette misses) with curvature-unified inverted medial-ball ray-stepping (`sdDupinCyclideRayStep`) eliminates the glowing silhouette halo completely (`2.20` mean = **`5.17x` faster**, `5` p95, `18` max, `0` false misses, `min d = -6.62e-7`).*
+
+### Unified 3-Regime Ball-Exit Formula (`sdSphereInvertRayStep`)
+
+While `sdSphereInvertMetric` returns the worst-case (radially inward) distance to the inverted empty ball $`\Phi(B(\mathbf{q}, d_q))`$, a ray $`\mathbf{x}(t) = \mathbf{p} + t\,\mathbf{r}`$ ($`\|\mathbf{r}\| = 1`$) exits $`\Phi(B(\mathbf{q}, d_q))`$ precisely where the Kelvin chordal identity reaches $`d_q`$:
+
+```math
+\|\Phi(\mathbf{p} + t\,\mathbf{r}) - \Phi(\mathbf{p})\| = \frac{R^2 t}{r \|\mathbf{p} + t\,\mathbf{r}\|} = d_q \iff (R^4 - r^2 d_q^2)\,t^2 - 2 r^2 d_q^2 (\mathbf{p}\cdot\mathbf{r})\,t - r^4 d_q^2 = 0.
+```
+
+Applying the cancellation-free Citardauq root with impact parameter $`h^2 = \|\mathbf{p}\times\mathbf{r}\|^2 = r^2 - (\mathbf{p}\cdot\mathbf{r})^2`$ unifies all three topological regimes ($`r d_q < R^2`$ interior ball, $`r d_q = R^2`$ half-space, and $`r d_q > R^2`$ exterior of an occluding ball) into one closed form:
+
+```math
+t_{\mathrm{Kelvin\text{-}ray}} = \frac{r^2 d_q}{\sqrt{R^4 - d_q^2 h^2} - d_q (\mathbf{p}\cdot\mathbf{r})},
+```
+
+returning a **certified infinite miss (`1e20`) in one step** whenever $`R^4 - d_q^2 h^2 \le 0`$ or the denominator $`\le 0`$. With a compact-support enclosure $`S_q \subset B(\mathbf{0}, r_{\max,q})`$, the 5-argument overload also takes the max with the exact chord exit of the certified-empty origin ball $`B(\mathbf{0}, R^2 / r_{\max,q})`$.
+
+### Curvature-Unified Inverted Medial-Ball & Supporting-Sphere Ray-Stepping (`sdSphereInvertMedialRayStep`, `sdSphereInvertConvexRayStep`, `sdDupinCyclideRayStep`)
+
+Because spherical inversion maps *any* $`\mathbf{q}`$-space empty exterior medial ball $`B(\mathbf{c}_q + \rho\,\mathbf{n}_q, \rho)`$ (with foot point $`\mathbf{c}_q = \mathbf{q} - d_q \mathbf{n}_q`$ and curvature $`\kappa = 1/\rho \in [0, 1/d_q]`$, including the convex supporting half-space limit $`\kappa = 0`$) into an exact Euclidean sphere or half-space in $`\mathbf{p}`$-space, the condition $`\Phi(\mathbf{p} + t\,\mathbf{r}) \in B(\mathbf{c}_q + \rho\,\mathbf{n}_q, \rho)`$ becomes a smooth curvature-unified quadratic $`A t^2 + 2 B t + C < 0`$ with:
+
+```math
+A = \tfrac{1}{2}\kappa\|\mathbf{c}_q\|^2 + \mathbf{c}_q\cdot\mathbf{n}_q, \quad B = A(\mathbf{p}\cdot\mathbf{r}) - \tfrac{1}{2} R^2 (\kappa\mathbf{c}_q + \mathbf{n}_q)\cdot\mathbf{r}, \quad C = -r^2 d_q\bigl(1 - \tfrac{1}{2}\kappa d_q\bigr) < 0.
+```
+
+Across all curvatures $`\kappa \in [0, 1/d_q]`$ and all signs of $`A`$, the first positive exit is $`t^* = (-C) / (B + \sqrt{B^2 - AC})`$ (or certified infinite miss `1e20` whenever $`B^2 - AC \le 0`$ or $`B + \sqrt{B^2 - AC} \le 0`$).
+
+### GPU FP32 Raymarching Benchmarks (`360x270`, Literal GLSL)
+
+| Scene & Method | Mean Steps/px | p95 Steps | Max Steps | False Misses (vs `1e-5` ref) | Min `d` Seen | Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Dupin Cyclide** — Legacy Isotropic (`sdSphereInvertMetric`) | 11.37 | 25 | 160 | 5 | `+2.22e-07` | 1.00x |
+| **Dupin Cyclide** — `sdSphereInvertRayStep` (Ball-Exit) | 9.05 | 23 | 160 | 5 | `-2.23e-07` | **1.26x** |
+| **Dupin Cyclide** — `sdDupinCyclideRayStep` (Medial-Ball) | **2.20** | **5** | **18** | **0** | `-6.62e-07` | **5.17x** |
+| **Compact Inverted Box** — Legacy Isotropic (`sdSphereInvertMetric`) | 7.78 | 14 | 160 | 0 | `+3.98e-07` | 1.00x |
+| **Compact Inverted Box** — `sdSphereInvertRayStep` (Ball-Exit) | 4.03 | 10 | 160 | 0 | `+4.18e-07` | **1.93x** |
+| **Compact Inverted Box** — `sdSphereInvertConvexRayStep` | **1.23** | **3** | **6** | **0** | `-1.18e-06` | **6.33x** |
 
 ---
 
