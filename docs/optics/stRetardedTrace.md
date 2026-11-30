@@ -6,7 +6,7 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author** | **Claude Fable 5.2** (`sdf-gems`, 2026) |
+| **Author** | **Claude Fable 5.2** (`sdf-gems`, 2026); upgraded with Frequency/Spin-Independent Chord-Saturated & Convex Supporting-Plane Retarded Stepping (`stOscillatingChordStep`, `stOscillatingConvexStep`, `stRotatingChordStep`, `stRotatingConvexStep`) using **Gemini 4 Neon** (`sdf-gems`, 2026) |
 | **Category** | `spacetime` (experimental research category) |
 | **GLSL File** | [`glsl/optics/stRetardedTrace.glsl`](../../glsl/optics/stRetardedTrace.glsl) |
 | **Exactness (geometry)** | Uniform motion (`stGalileanAim`, `stLorentzToRest`): the hit equals a static unit-step trace of the exact rest SDF along a transformed straight ray (verified against closed forms). Rotation, oscillation and the generic steps: **conservative bounds** (0 overstep measured), not exact. |
@@ -261,6 +261,44 @@ The seen bar angle $`W(t_0 - l)`$ ranges from -39.0 to +11.9 degrees across the 
 * Several independently moving bodies need one march per body (as in the preview) or a per-body minimum of safe steps; a single field with mixed frames was not studied.
 * Accelerated motion with a proper relativistic model (hyperbolic motion, Born rigidity) and secondary rays (shadows, reflections between frames) are open.
 * Only a rounded box and a sphere were tested as rest shapes. Any 1-Lipschitz $`d_0`$ should work for the step rules; a bound that is not 1-Lipschitz would not.
+
+## Chord-Saturated & Convex Supporting-Plane Retarded Ray-Stepping (Gemini 4 Neon)
+
+![stRetardedTrace Chord & Convex Comparison](../images/comparisons/stRetardedTrace_chord_convex_comparison.png)
+
+*360×270 GPU FP32 literal-GLSL retarded-time march of an oscillating rounded box (`A = (0.45, 0, 0)`, $`\omega = 4.0`$, $`\|\mathbf{A}\|\omega = 1.8`$). All methods match the global reference with **0 hit-pixel differences**. `stOscillatingChordStep` (valid for any SDF, convex or non-convex) cuts mean steps from `15.05 -> 6.37` (**`2.36x` faster**, `p95: 22 -> 14`), and `stOscillatingConvexStep` cuts mean steps to **`2.27`** (**`6.63x` faster**, `p95: 22 -> 4`, `min d = -1.77e-7`).*
+
+### 1. Breaking the Arc-Length & High-Frequency Taylor Barrier (`stOscillatingChordStep`, `stRotatingChordStep`)
+
+The legacy rules bound the body-frame **arc length** $`\int_0^s \|\mathbf{q}'\| \le d`$, which forces steps to shrink as $`O(1/\omega)`$ at high oscillation frequency $`\omega`$ or spin rate $`W`$. In fact, any step keeping the body-frame **chord** $`\|\mathbf{q}(l + \tau) - \mathbf{q}(l)\| \le d`$ for $`\tau \in [0, s]`$ is certified collision-free, even if the trajectory spirals or vibrates back and forth inside $`B(\mathbf{q}(l), d)`$:
+
+- **Oscillation (`stOscillatingChordStep`)**: Since $`u(\tau) = \sin\phi - \sin(\phi - \omega\tau) \in [\sin\phi - 1, \sin\phi + 1]`$ for *every* $`\omega \in \mathbb{R}`$, the convex quadratic $`Q(\tau, u) = \|\tau\mathbf{w} + u\mathbf{A}\|^2`$ attains its maximum over $`[0, s] \times [\sin\phi - 1, \sin\phi + 1]`$ at the rectangle corners. Whenever $`d > \|\mathbf{A}\|(1 + |\sin\phi|)`$, solving the corner quadratics yields a **frequency-independent** ($`\omega = \infty`$-safe) chord-saturation jump:
+
+```math
+s_{\mathrm{sat}} \;=\; \min_{u \in \{\sin\phi \pm 1\}} \frac{d^2 - a^2 u^2}{a r_\parallel u + \sqrt{d^2 - a^2 r_\perp^2 u^2}}, \qquad a = \|\mathbf{A}\|,\; r_\parallel = \mathbf{w}\cdot\hat{\mathbf{A}}.
+```
+
+- **Rotation (`stRotatingChordStep`)**: In cylindrical coordinates around axis $`\mathbf{n}`$, $`\|\Delta\mathbf{q}(s)\|^2 \le s^2 + 4\rho_0 v_\perp s + 4\rho_0^2`$ for *all* $`W`$, giving a **spin-independent** ($`W = \infty`$-safe) step whenever $`d > 2\rho_0`$.
+
+### 2. Convex Supporting-Plane Retarded Stepping & Concave-Secant Cubic Bound (`stOscillatingConvexStep`, `stRotatingConvexStep`)
+
+For any convex body with body-frame 1-jet $`(d, \mathbf{n}_B)`$, projecting the retarded trajectory onto the supporting plane normal $`\mathbf{n}_B`$ replaces the isotropic ball with a 1D scalar inequality $`g(s) = d + \mathbf{n}_B \cdot \Delta\mathbf{q}(s) > 0`$:
+
+- **Oscillation (`stOscillatingConvexStep`)**: Using $`a_n = \mathbf{n}_B \cdot \mathbf{A}`$ and excursion ceiling $`M_{\mathrm{osc}} = |a_n| - a_n \sin\phi \in [0, 2|a_n|]`$, whenever $`d > M_{\mathrm{osc}}`$ the step $`(d - M_{\mathrm{osc}}) / (-\mathbf{n}_B\cdot\mathbf{w})`$ is frequency-independent and **certifies an infinite miss (`1e20`) in one step** whenever $`\mathbf{n}_B\cdot\mathbf{w} \ge 0`$ (`49.4%` of exterior rays in 50k-ray FP64 audit). Locally, a phase-aware 2nd-order Citardauq root uses $`g_0' = \mathbf{n}_B\cdot\mathbf{w} + a_n \omega \cos\phi`$ and $`|a_n|\omega^2`$.
+- **Rotation (`stRotatingConvexStep`)**: Transforming $`\mathbf{n}_0 = R(\mathbf{n}, -\theta)\mathbf{n}_B = n_z\mathbf{n} + \mathbf{n}_\perp`$ gives both a spin-independent global plane envelope (certifying 1-step axial misses) and a strictly **concave** local cubic lower bound $`p(s) = d + g_0' s - \tfrac{1}{2}A_0 s^2 - \tfrac{1}{6}A_1 s^3 \ge 0`$ with $`A_0 = n_\perp(W^2\rho_0 + 2|W|v_\perp)`$ and $`A_1 = n_\perp W^2 v_\perp`$. Because $`p`$ is concave on $`s \ge 0`$, two chord/secant contractions from $`[0, s_R]`$ (where $`p(s_R) \le 0`$) stay unconditionally $`\le`$ the exact root with zero possibility of overstep.
+
+### GPU FP32 Benchmark Summary (`360x270`, Literal GLSL, `0` Hit-Pixel Differences Across All Rows)
+
+| Case & Method | Mean Steps/px | p95 Steps | Hit Diff vs Global | Min `dHit` | Speedup vs Best Legacy |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Oscillating Box (`w = 4.0`, $`\Vert\mathbf{A}\Vert\omega = 1.8`$)** — Legacy 2nd-Order | 15.05 | 22 | 0 | `+5.07e-07` | 1.00x |
+| **Oscillating Box (`w = 4.0`)** — New `stOscillatingChordStep` | 6.37 | 14 | **0** | `+3.68e-07` | **2.36x** |
+| **Oscillating Box (`w = 4.0`)** — New `stOscillatingConvexStep` | **2.27** | **4** | **0** | `-1.77e-07` | **6.63x** |
+| **Oscillating Box (`w = 10.0`, $`\Vert\mathbf{A}\Vert\omega = 4.5`$)** — Legacy Global / 2nd-Order | 28.13 / 34.01 | 59 / 47 | 0 | `-3.86e-07` | 1.00x |
+| **Oscillating Box (`w = 10.0`)** — New `stOscillatingChordStep` | 8.69 | 25 | **0** | `-3.86e-07` | **3.24x–3.91x** |
+| **Oscillating Box (`w = 10.0`)** — New `stOscillatingConvexStep` | **2.28** | **4** | **0** | `-1.28e-06` | **12.3x–14.9x** |
+| **Rotating Box (`W = 3.5`)** — Legacy Global / LocalSpeed | 3.80 / 2.04 | 26 / 14 | 0 | `-1.36e-07` | 1.00x |
+| **Rotating Box (`W = 3.5`)** — New `stRotatingConvexStep` | **0.82** | **6** | **0** | `-9.85e-07` | **2.49x** (`4.63x` vs Global) |
 
 ## Novelty and Prior Art
 

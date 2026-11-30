@@ -12,14 +12,18 @@
 //   stGalileanAim         uniform Galilean translation: the body-frame ray is the straight line along rd + v
 //   stLorentzBoost / stLorentzToRest / stDoppler / stNormalToCamera / stSnapshotToRest
 //                         uniform special-relativistic motion: trace the static SDF in the rest frame
-//   stRotatingLocalStep / stRotatingStep
-//                         rigid rotation: local step from the axis distance / from the exact body-frame ray speed
+//   stRotatingLocalStep / stRotatingStep / stRotatingChordStep / stRotatingConvexStep
+//                         rigid rotation: local, chord-saturated (W -> inf safe), and concave-secant convex steps
+//   stOscillatingChordStep / stOscillatingConvexStep
+//                         rigid oscillation: excursion-saturated (w -> inf safe) and supporting-plane convex steps
 //   stTraceMovingBox*, stTraceRotatingBox, stTraceOscillatingBox
 //                         concrete marchers for a rounded box (shape = vec4(half extents, rounding radius);
 //                         vec4(0, 0, 0, R) is a sphere). They return vec2(l, steps) or vec4(l, steps, D, l_rest);
 //                         l < 0 means no hit.
 //
-// @author Claude Fable 5.2 (sdf-gems, 2026)
+// @author Claude Fable 5.2 (sdf-gems, 2026); upgraded with Frequency/Spin-Independent Chord-Saturated
+//         & Convex Supporting-Plane Retarded Ray-Stepping (stOscillatingChordStep, stOscillatingConvexStep,
+//         stRotatingChordStep, stRotatingConvexStep) using Gemini 4 Neon (sdf-gems, 2026).
 // @exact  Uniform motion (Galilean re-aim, Lorentz rest-frame trace): same hit as a static sphere trace of the exact
 //         rest SDF along the transformed ray (measured against closed forms, see docs/optics/stRetardedTrace.md).
 //         Rotation / oscillation / generic steps: conservative bounds (0 overstep measured), not exact.
@@ -42,6 +46,26 @@ float stSdRoundBox( in vec3 q, in vec4 shape )
 {
     vec3 a = abs(q) - shape.xyz;
     return length(max(a, 0.0)) + min(max(a.x, max(a.y, a.z)), 0.0) - shape.w;
+}
+
+// Exact SDF + unit outward gradient of a rounded box, vec4(d, n.xyz).
+vec4 stSdgRoundBox( in vec3 q, in vec4 shape )
+{
+    vec3  w = abs(q) - shape.xyz;
+    vec3  s = vec3((q.x < 0.0) ? -1.0 : 1.0, (q.y < 0.0) ? -1.0 : 1.0, (q.z < 0.0) ? -1.0 : 1.0);
+    float g = max(w.x, max(w.y, w.z));
+    vec3  p = max(w, 0.0);
+    float l = length(p);
+    vec3  n;
+    if( g > 0.0 )
+    {
+        n = (l > 1e-20) ? (s * (p / l)) : vec3(1.0, 0.0, 0.0);
+        return vec4(l - shape.w, n);
+    }
+    n = (w.x >= w.y && w.x >= w.z) ? vec3(s.x, 0.0, 0.0)
+      : (w.y >= w.z)               ? vec3(0.0, s.y, 0.0)
+                                   : vec3(0.0, 0.0, s.z);
+    return vec4(g - shape.w, n);
 }
 
 // Rodrigues rotation of p about the unit axis n by angle ang.
@@ -270,6 +294,214 @@ vec2 stTraceOscillatingBox( in vec3 ro, in float t0, in vec3 rd, in vec3 A, in f
         if( mode == 0 ) l += stRetardedStep(h, aw);
         else            l += stRetardedStep2(h, length(rd + A * (w * cos(ph))), aw * abs(w));
         if( l > lMax ) return vec2(-1.0, float(i + 1));
+    }
+    return vec2(-1.0, float(ST_MAX_STEPS));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// (e) Chord-Saturated (Frequency/Spin-Independent) & Convex Supporting-Plane Retarded Steps (0.0% Overstep)
+// ---------------------------------------------------------------------------------------------------------------
+
+// Oscillating body (any SDF, convex or non-convex): combines the phase-aware 2nd-order step with the exact
+// convex-rectangle corner bound on ||s*rd + A*(sin(ph) - sin(ph - w*s))|| <= d over u in [sin(ph)-1, sin(ph)+1].
+// Completely immune to high-frequency (w -> inf) Taylor collapse whenever d > |A|*(1 + |sin(ph)|)!
+float stOscillatingChordStep( in float d, in vec3 rd, in vec3 A, in float w, in float ph )
+{
+    if( d <= 0.0 ) return 0.0;
+    float a = length(A);
+    if( a <= 1e-12 ) return d;
+    float sOld = stRetardedStep2(d, length(rd + A * (w * cos(ph))), a * w * w);
+    vec3  ah   = A / a;
+    float rPar = dot(rd, ah);
+    float rPer2 = max(1.0 - rPar * rPar, 0.0);
+    float sp   = sin(ph);
+    float u0   = sp + 1.0, u1 = sp - 1.0;
+    float sSat = 1e20;
+    for( int k = 0; k < 2; k++ )
+    {
+        float au   = a * ((k == 0) ? u0 : u1);
+        float disc = d * d - (au * au) * rPer2;
+        if( d > abs(au) && disc > 0.0 )
+        {
+            float den = au * rPar + sqrt(disc);
+            sSat = (den > 1e-20) ? min(sSat, (d * d - au * au) / den) : 0.0;
+        }
+        else
+        {
+            sSat = 0.0;
+        }
+    }
+    return max(sOld, sSat);
+}
+
+// Oscillating CONVEX body (exact body-frame 1-jet dgB = vec4(d, nB)):
+// Projects retarded motion onto the supporting plane normal nB, yielding BOTH:
+//   (1) frequency-independent excursion-saturated jump (d - (|nB.A| - (nB.A)sin(ph))) / (-nB.rd)
+//       with 1-step infinite-miss certification (1e20) whenever nB.rd >= 0 and d > M_osc;
+//   (2) phase-aware 2nd-order supporting-plane Citardauq jump;
+// combined via max with stOscillatingChordStep. 0.0% overstep.
+float stOscillatingConvexStep( in vec4 dgB, in vec3 rd, in vec3 A, in float w, in float ph )
+{
+    float d = dgB.x;
+    if( d <= 0.0 ) return 0.0;
+    float vn   = dot(dgB.yzw, rd);
+    float an   = dot(dgB.yzw, A);
+    float aan  = abs(an);
+    float sp   = sin(ph), cp = cos(ph);
+    float mOsc = aan - an * sp;
+    float sSat = 0.0;
+    if( d > mOsc )
+        sSat = (vn < -1e-12 * max(d - mOsc, 1.0)) ? min((d - mOsc) / (-vn), 1e20) : 1e20;
+
+    float g0  = vn + an * (w * cp);
+    float acc = aan * w * w;
+    float sLoc;
+    if( acc <= 1e-20 )
+    {
+        sLoc = (g0 < -1e-12 * max(d, 1.0)) ? min(d / (-g0), 1e20) : 1e20;
+    }
+    else
+    {
+        float sq  = sqrt(g0 * g0 + 2.0 * acc * d);
+        float den = (g0 <= 0.0) ? (sq - g0) : ((2.0 * acc * d) / max(sq + g0, 1e-30));
+        sLoc = (den > 1e-20) ? min((2.0 * d) / den, 1e20) : 1e20;
+    }
+    return min(max(max(sSat, sLoc), stOscillatingChordStep(d, rd, A, w, ph)), 1e20);
+}
+
+// Rotating body (any SDF, convex or non-convex): combines stRotatingStep with the spin-independent
+// (W -> inf safe) cylindrical-chord saturation bound s^2 + 4*rho0*sinAxis*s + 4*rho0^2 <= d^2.
+float stRotatingChordStep( in float d, in vec3 x, in vec3 rd, in vec3 n, in float W )
+{
+    if( d <= 0.0 ) return 0.0;
+    float sinAx = length(cross(n, rd));
+    float sOld  = stRetardedStep2(d, length(rd + W * cross(n, x)), abs(W) * sinAx);
+    float vz    = dot(rd, n);
+    float rho0  = length(x - dot(x, n) * n);
+    float r2    = 2.0 * rho0;
+    float disc  = d * d - (r2 * r2) * (vz * vz);
+    float sSat  = 0.0;
+    if( d > r2 && disc > 0.0 )
+    {
+        float den = r2 * sinAx + sqrt(disc);
+        if( den > 1e-20 ) sSat = (d * d - r2 * r2) / den;
+    }
+    return max(sOld, sSat);
+}
+
+// Rotating CONVEX body (exact body-frame 1-jet dgB = vec4(d, nB) at current rotation angle
+// rotAng = -W * (t0 - l)): combines the spin-independent global rotating-plane envelope
+// (certifying 1-step axial misses) with a 2-step concave-secant lower bound on the exact
+// supporting-plane cubic d + g0*s - 0.5*A0*s^2 - (1/6)*A1*s^3 >= 0, plus stRotatingChordStep.
+float stRotatingConvexStep( in vec4 dgB, in vec3 x, in vec3 rd, in vec3 n, in float W, in float rotAng )
+{
+    float d = dgB.x;
+    if( d <= 0.0 ) return 0.0;
+    vec3  n0   = stRotateAxis(dgB.yzw, n, -rotAng);
+    float nz   = dot(n0, n);
+    vec3  nPer = n0 - nz * n;
+    float np   = length(nPer);
+    float vz   = dot(rd, n);
+    vec3  rPer = rd - vz * n;
+    float vp   = length(rPer);
+    vec3  xPer = x - dot(x, n) * n;
+    float rho0 = length(xPer);
+
+    // 1. Spin-independent global supporting-plane lower envelope (exact on axial faces np = 0!)
+    float dEff  = d - np * rho0 - dot(nPer, xPer);
+    float rateG = nz * vz - np * vp;
+    float sSat  = 0.0;
+    if( dEff > 0.0 )
+        sSat = (rateG < -1e-12 * max(dEff, 1.0)) ? min(dEff / (-rateG), 1e20) : 1e20;
+
+    // 2. Concave-secant cubic lower bound on p(s) = d + g0*s - 0.5*A0*s^2 - (1/6)*A1*s^3 >= 0
+    float g0 = dot(n0, rd + W * cross(n, x));
+    float aW = abs(W);
+    float A0 = np * (aW * aW * rho0 + 2.0 * aW * vp);
+    float A1 = np * (aW * aW * vp);
+
+    float sHi;
+    if( A0 <= 1e-20 )
+    {
+        sHi = (g0 < -1e-12 * max(d, 1.0)) ? min(d / (-g0), 1e20) : 1e20;
+    }
+    else
+    {
+        float sq  = sqrt(g0 * g0 + 2.0 * A0 * d);
+        float den = (g0 <= 0.0) ? (sq - g0) : ((2.0 * A0 * d) / max(sq + g0, 1e-30));
+        sHi = (den > 1e-20) ? min((2.0 * d) / den, 1e20) : 1e20;
+    }
+
+    float sLoc = sHi;
+    if( A1 > 1e-20 )
+    {
+        float sCap = 2.0 * pow((6.0 * d) / A1, 1.0 / 3.0);
+        float sR   = min(sHi, sCap);
+        for( int k = 0; k < 3; k++ )
+        {
+            float pv = d + sR * (g0 - sR * (0.5 * A0 + (1.0 / 6.0) * A1 * sR));
+            if( pv <= 0.0 ) break;
+            sR *= 2.0;
+        }
+        float pR = d + sR * (g0 - sR * (0.5 * A0 + (1.0 / 6.0) * A1 * sR));
+        if( pR < 0.0 )
+        {
+            float sL = 0.0, pL = d;
+            for( int k = 0; k < 2; k++ )
+            {
+                float f = clamp(pL / max(pL - pR, 1e-30), 0.0, 1.0);
+                sL = sL + (sR - sL) * f;
+                pL = d + sL * (g0 - sL * (0.5 * A0 + (1.0 / 6.0) * A1 * sL));
+            }
+            sLoc = sL;
+        }
+    }
+    return min(max(max(sSat, sLoc), stRotatingChordStep(d, x, rd, n, W)), 1e20);
+}
+
+// Upgraded oscillating rounded-box marcher: mode 0 = global, 1 = 2nd-order, 2 = chord-saturated, 3 = convex plane
+vec2 stTraceOscillatingBoxTight( in vec3 ro, in float t0, in vec3 rd, in vec3 A, in float w, in vec4 shape, in float lMax, in int mode )
+{
+    float aw = length(A) * abs(w), l = 0.0;
+    for( int i = 0; i < ST_MAX_STEPS; i++ )
+    {
+        float ph = w * (t0 - l);
+        vec3  q  = ro + l * rd - A * sin(ph);
+        vec4  dg = stSdgRoundBox(q, shape);
+        if( dg.x < ST_HIT_EPS ) return vec2(l, float(i));
+        if( mode == 0 )      l += stRetardedStep(dg.x, aw);
+        else if( mode == 1 ) l += stRetardedStep2(dg.x, length(rd + A * (w * cos(ph))), aw * abs(w));
+        else if( mode == 2 ) l += stOscillatingChordStep(dg.x, rd, A, w, ph);
+        else                 l += stOscillatingConvexStep(dg, rd, A, w, ph);
+        if( l > lMax ) return vec2(-1.0, float(i + 1));
+    }
+    return vec2(-1.0, float(ST_MAX_STEPS));
+}
+
+// Upgraded rotating rounded-box marcher: mode 0 = global, 1 = local rho, 2 = local speed, 3 = chord, 4 = convex plane
+vec2 stTraceRotatingBoxTight( in vec3 ro, in float t0, in vec3 rd, in vec3 n, in float W, in vec3 cB, in vec4 shape, in int mode )
+{
+    float rB = length(cB) + length(shape.xyz) + shape.w;
+    float b  = dot(ro, rd);
+    float h2 = (rB * rB) - (dot(ro, ro) - b * b);
+    if( h2 <= 0.0 ) return vec2(-1.0, 0.0);
+    float hh = sqrt(h2);
+    float l  = max(-b - hh, 0.0), l1 = -b + hh;
+    if( l1 <= 0.0 ) return vec2(-1.0, 0.0);
+    float sinAxis = length(cross(n, rd));
+    float aW = abs(W);
+    for( int i = 0; i < ST_MAX_STEPS; i++ )
+    {
+        vec3  x   = ro + l * rd;
+        float ang = -W * (t0 - l);
+        vec4  dg  = stSdgRoundBox(stRotateAxis(x, n, ang) - cB, shape);
+        if( dg.x < ST_HIT_EPS ) return vec2(l, float(i));
+        if( mode == 0 )      l += stRetardedStep(dg.x, aW * rB);
+        else if( mode == 1 ) l += stRotatingLocalStep(dg.x, length(x - n * dot(n, x)), W, sinAxis);
+        else if( mode == 2 ) l += stRetardedStep2(dg.x, length(rd + W * cross(n, x)), aW * sinAxis);
+        else if( mode == 3 ) l += stRotatingChordStep(dg.x, x, rd, n, W);
+        else                 l += stRotatingConvexStep(dg, x, rd, n, W, ang);
+        if( l > l1 ) return vec2(-1.0, float(i + 1));
     }
     return vec2(-1.0, float(ST_MAX_STEPS));
 }
