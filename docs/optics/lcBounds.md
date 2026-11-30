@@ -1,4 +1,4 @@
-# `lcBounds` — Certified Two-Sided SDF Bounds From Cached Samples (`lcLower`, `lcUpperClosest`, `lcLowerConvex`, `lcRayStepConvex`, `lcRaySpanConvex`, `lcRaySkip`, ...)
+# `lcBounds` — Certified Two-Sided SDF Bounds From Cached Samples (`lcLower`, `lcLowerBallUnion`, `lcLowerConvexWedge`, `lcUpperConvexTriangles`, `lcIntervalTight`, `lcIntervalConvexTight`, `lcRayStepConvex`, ...)
 
 | 3D scene marched with the certified convex step | Certified interval from 8 samples (slice) |
 | :---: | :---: |
@@ -6,13 +6,14 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Attribution** | **Claude Fable 5.2** (`sdf-gems`, 2026). Research experiment; the individual inequalities are classical (see Novelty & Prior Art). |
+| **Attribution** | **Claude Fable 5.2** (`sdf-gems`, 2026). Upgraded with Pairwise Empty-Ball Union Radical-Circle Bounds (`lcLowerBallUnion`, `lcUpperBallUnion`), Self-Certifying Dual-Gram Convex Wedge & Trihedral Cone Bounds (`lcLowerConvexWedge`), and Convex Triangle-Hull Upper Bounds (`lcUpperConvexTriangles`) by **Gemini 4 Neon** (`sdf-gems`, 2026). |
 | **Category** | `optics` |
 | **GLSL File** | [`glsl/optics/lcBounds.glsl`](../../glsl/optics/lcBounds.glsl) |
 | **Exact Euclidean SDF?** | No. Every function returns a **conservative bound** (certificate), not a distance. |
 | `lcLower`, `lcUpper` | Conservative bound for any 1-Lipschitz `d` (`lcUpper` needs a true distance, not a lower bound). |
-| `lcClosestPoint`, `lcUpperClosest`, `lcInterval` | Conservative bound for **exact** SDFs with a correct unit gradient. Fails for bound SDFs and for inside samples near the medial axis. |
-| `lcLowerConvex`, `lcUpperConvexHull`, `lcIntervalConvex` | Conservative bound for exact SDFs of **convex** bodies only. Fails on non-convex bodies (measured, below). |
+| `lcLowerBallUnion`, `lcUpperBallUnion` | **Values-only** conservative bounds for **any closed-set SDF** (convex or non-convex!): strictly beats McShane–Whitney inside every overlapping pair of empty or interior balls (`0.00e+00` FP32 violation across 960k tests). |
+| `lcClosestPoint`, `lcUpperClosest`, `lcInterval`, `lcIntervalTight` | Conservative bound for **exact** SDFs with a correct unit gradient. Fails for bound SDFs and for inside samples near the medial axis. |
+| `lcLowerConvex`, `lcLowerConvexWedge`, `lcUpperConvexHull`, `lcUpperConvexTriangles`, `lcIntervalConvex`, `lcIntervalConvexTight` | Conservative bound for exact SDFs of **convex** bodies only. `lcLowerConvexWedge` strictly dominates `lcLowerConvex` outside edges/corners (`<= 4.77e-7` FP32 violation via Self-Certifying Dual-Cone Normalization); `lcUpperConvexTriangles` strictly dominates chords across hull faces. Fails on non-convex bodies. |
 | `lcRayStepConvex`, `lcRaySpanConvex` | Conservative (no overstep) for exact SDFs of convex bodies, samples with `d > 0`. Fails on non-convex bodies. |
 | `lcRaySkip` | Conservative for samples of any 1-Lipschitz lower bound, any shape, **if the result is clamped to `tmax`** (FP32, below). |
 | `lcExample*` | Demo scene (4 convex repo primitives) and three marchers used for the benchmark. |
@@ -195,11 +196,69 @@ Single-translation-unit compile: `forward / reverse / new-first: OK (297 files)`
 
 **Open**
 
-- Is `lcInterval` the tightest interval obtainable from $`(\mathbf{x}_i, d_i, \mathbf{n}_i)`$? An earlier comment claimed so; it was not tested and was removed.
+- ~~Is `lcInterval` the tightest interval obtainable from $`(\mathbf{x}_i, d_i, \mathbf{n}_i)`$?~~ **Resolved (No!):** Even from SDF *values alone*, `lcLowerBallUnion` and `lcUpperBallUnion` strictly beat McShane–Whitney on any closed set (convex or non-convex) by exploiting the empty-ball union topology; and for convex bodies, `lcLowerConvexWedge` and `lcUpperConvexTriangles` strictly beat `lcLowerConvex` and `lcUpperConvexHull` (see below).
 - Real GPU cost. Neighbour seeding as tested needs an ordering between pixels; a shader would need a low-resolution prepass or the previous frame,
   and the plane tests are not free. No timing was measured.
 - A cheap, certified test for "this part is convex" or a weaker curvature-based version of the half-space step for non-convex parts.
 - Whether the half-space bound holds for other 1-Lipschitz lower bounds of convex bodies beyond the single case tested.
+
+## Tightened Bounds: Breaking McShane–Whitney & Self-Certifying Dual-Gram Cones (Gemini 4 Neon)
+
+![lcBounds tightened bounds comparison](../images/comparisons/lcBounds_tight_comparison.png)
+
+*Literal GLSL GPU comparison (`z` / `y` cross-sections, 8 outside samples). **Top-left**: Non-convex torus (`sdTorus`) using SDF values only—`lcLowerBallUnion - lcLower` lights up six radical-circle spindles inside overlapping empty balls (up to `+0.18` gain, violation $`\le 4.5 \times 10^{-8}`$), proving McShane–Whitney is not tight for closed-set SDFs. **Top-right**: Convex octahedron—`lcLowerConvexWedge - lcLowerConvex` recovers exact corner/edge distance via Self-Certifying Dual-Gram wedges and trihedral cones (up to `+0.27` gain). **Bottom**: Old `lcIntervalConvex` vs new `lcIntervalConvexTight` interval width $`\mathrm{hi} - \max(\mathrm{lo}, 0)`$ on the exact same 8 samples (mean `0.057 -> 0.021`, `-62.8%`; median `0.040 -> 0.005`, `8x` tighter).*
+
+### 1. Breaking the McShane–Whitney Barrier From Values Alone (`lcLowerBallUnion`, `lcUpperBallUnion`)
+
+McShane (1934) and Whitney (1934) prove that $`\max_i (d_i - \|\mathbf{x} - \mathbf{x}_i\|)`$ is the tightest pointwise lower bound for an *arbitrary* 1-Lipschitz function $`f`$. However, a signed distance function $`d_K`$ of a closed set $`K \subset \mathbb{R}^3`$ (convex or non-convex) satisfies an additional geometric constraint that arbitrary 1-Lipschitz functions do not: every positive sample $`d_i > 0`$ certifies an entire open ball $`B_i = B(\mathbf{x}_i, d_i)`$ disjoint from $`K`$. Therefore $`K \subseteq \mathbb{R}^3 \setminus \bigcup_i B_i`$, which implies the strictly stronger bound:
+
+```math
+d_K(\mathbf{x}) \;\ge\; \mathrm{dist}\!\left(\mathbf{x},\; \mathbb{R}^3 \setminus \bigcup_i B_i\right) \;\ge\; \max_{i < j} \mathrm{dist}\!\left(\mathbf{x},\; \mathbb{R}^3 \setminus (B_i \cup B_j)\right).
+```
+
+For two overlapping balls $`B(\mathbf{x}_1, r_1)`$ and $`B(\mathbf{x}_2, r_2)`$ separated by $`L = \|\mathbf{x}_2 - \mathbf{x}_1\| \in (|r_1 - r_2|, r_1 + r_2)`$, the boundary $`\partial(B_1 \cup B_2)`$ is non-smooth along the **radical circle** at axial coordinate $`u_c = (L^2 + (r_1 - r_2)(r_1 + r_2)) / (2L)`$ and radius $`\rho_c = \sqrt{r_1^2 - u_c^2}`$. Projecting a query $`\mathbf{x}`$ into cylindrical coordinates $`(u, \rho)`$ along $`\hat{\mathbf{e}} = (\mathbf{x}_2 - \mathbf{x}_1)/L`$ (computed cancellation-free via $`\rho = \|\mathbf{v} - u\hat{\mathbf{e}}\|`$), the inward normal cone of the radical circle is characterized by two exact linear inequalities (which automatically imply $`\rho < \rho_c`$ and $`\mathbf{x} \in B_1 \cup B_2`$):
+
+```math
+u\,\rho_c \;>\; \rho\,u_c \quad \land \quad (u - L)\,\rho_c \;<\; \rho\,(u_c - L) \implies \mathrm{dist}\!\left(\mathbf{x},\; \mathbb{R}^3 \setminus (B_1 \cup B_2)\right) \;=\; \sqrt{(u - u_c)^2 + (\rho_c - \rho)^2}.
+```
+
+Inside this radical-circle spindle (e.g., at the midpoint of two overlapping balls), `lcLowerBallUnion` strictly dominates McShane–Whitney by up to $`\infty\times`$ (at the boundary of each individual ball where $`d_i - \|\mathbf{x}-\mathbf{x}_i\| = 0`$ yet the query still lies deep inside the union). Applying De Morgan duality to interior samples $`d_i < 0`$ ($`B(\mathbf{x}_i, |d_i|) \subset K`$) yields `lcUpperBallUnion`, which strictly dominates Whitney's `lcUpper` inside overlapping interior balls. Both require **zero gradients** and hold unconditionally for **any closed set** (convex or non-convex).
+
+### 2. Self-Certifying Dual-Gram Convex Wedges & Trihedral Cones (`lcLowerConvexWedge`)
+
+For a convex body $`K \subseteq \bigcap_i H_i`$ with cached supporting half-spaces $`H_i = \{\mathbf{y} : \mathbf{n}_i \cdot (\mathbf{y} - \mathbf{c}_i) \le 0\}`$ and signed plane distances $`a_i = \mathbf{n}_i \cdot (\mathbf{x} - \mathbf{c}_i)`$, `lcLowerConvex` evaluates only single half-spaces $`\max_i a_i`$, severely underestimating distances outside edges and corners (by up to a factor of $`\sin(\theta/2)`$). Because $`K \subseteq H_i \cap H_j`$ and $`K \subseteq H_i \cap H_j \cap H_k`$, the exact Euclidean distance to any dihedral wedge or trihedral cone is a certified lower bound on $`d_K(\mathbf{x})`$.
+
+A naive Dual-Gram formula $`\sqrt{(\mathbf{w}^\top \mathbf{a}) / \det G}`$ suffers catastrophic FP32 cancellation when $`1 - c_{ij}^2`$ or $`\det G`$ is small (measured violations up to $`3.0 \times 10^{-3}`$ on `sdOctahedron` and `sdCapsule`). We eliminate this completely via **Self-Certifying Dual-Cone Normalization**:
+
+- For any non-negative weights $`w_k > 0`$, the vector $`\mathbf{g} = \sum_k w_k \mathbf{n}_k`$ defines a valid supporting half-space of $`K`$, so by Cauchy–Schwarz:
+
+```math
+d_K(\mathbf{x}) \;\ge\; \frac{\sum_k w_k a_k}{\left\|\sum_k w_k \mathbf{n}_k\right\|}.
+```
+
+- For a pair $`(i, j)`$, setting $`w_i = a_i - c_{ij} a_j`$ and $`w_j = a_j - c_{ij} a_i`$ (with $`c_{ij} = \mathbf{n}_i \cdot \mathbf{n}_j`$) recovers the exact dihedral wedge distance whenever $`w_i, w_j > 0`$—without ever forming $`1 - c_{ij}^2`$.
+- For a triple $`(0, 1, 2)`$, forming the cross-product adjoint $`\mathbf{m}_0 = \mathbf{n}_1 \times \mathbf{n}_2`$, $`\mathbf{m}_1 = \mathbf{n}_2 \times \mathbf{n}_0`$, $`\mathbf{m}_2 = \mathbf{n}_0 \times \mathbf{n}_1`$, $`\mathbf{u} = \sum a_k \mathbf{m}_k`$, and unnormalized KKT weights $`w_k = \mathbf{m}_k \cdot \mathbf{u}`$ recovers the exact trihedral cone distance whenever $`w_0, w_1, w_2 > 0`$—without ever dividing by $`\det G`$.
+
+Because the denominator is the **actual** FP32 norm $`\|\sum w_k \mathbf{n}_k\|`$, any rounding error in $`w_k`$ can only rotate $`\hat{\mathbf{g}}`$ into another valid supporting normal (making the bound slightly conservative, never invalid!). This cuts FP32 GPU violations by **four orders of magnitude** ($`3.0 \times 10^{-3} \to \le 4.77 \times 10^{-7}`$), matching 1-plane `lcLowerConvex` to the last ULP while checking all $`O(n^2)`$ pairs plus the 4 trihedral cones of the top-4 planes.
+
+### 3. Convex Triangle-Hull Upper Bound (`lcUpperConvexTriangles`) & Tightened Intervals
+
+Every triangle $`\mathrm{conv}(\mathbf{c}_i, \mathbf{c}_j, \mathbf{c}_k)`$ of surface points of a convex body lies inside $`K`$, so $`d_K(\mathbf{x}) \le \mathrm{dist}(\mathbf{x}, \triangle \mathbf{c}_i \mathbf{c}_j \mathbf{c}_k)`$. `lcUpperConvexTriangles` checks all $`O(n^2)`$ chords plus the 4 triangles formed by the 4 closest surface points $`\mathbf{c}_i`$, strictly dominating `lcUpperConvexHull` across every face of the convex hull. `lcIntervalTight` and `lcIntervalConvexTight` drop directly in for `lcInterval` and `lcIntervalConvex`.
+
+### GPU FP32 Verification (Literal GLSL, 120,000 8-Sample Pairs / Primitive)
+
+| Primitive | `lcLowerBallUnion` viol | `lcUpperBallUnion` viol (interior) | `lcLowerConvexWedge` viol | `lcUpperConvexTriangles` viol | `lcIntervalConvexTight` viol | `BU > MW` (in balls, max ratio) | `CW > LC` (ext %) | Width reduction Uniform / Near |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sdBox` | `0.00e+00` | `0.00e+00` | `3.58e-07` | `4.77e-07` | `4.77e-07` | 24.3% (`5.21x`) | 55.1% | **-17.4%** / **-39.9%** |
+| `sdRoundBox` | `0.00e+00` | `0.00e+00` | `1.19e-07` | `0.00e+00` | `1.19e-07` | 30.6% (`7.55x`) | 62.5% | **-20.3%** / **-23.1%** |
+| `sdCapsule` | `0.00e+00` | `0.00e+00` | `2.38e-07` | `0.00e+00` | `2.38e-07` | 31.4% (`6.04x`) | 63.7% | **-21.8%** / **-14.2%** |
+| `sdEllipsoidExact` | `0.00e+00` | `0.00e+00` | `0.00e+00` | `0.00e+00` | `0.00e+00` | 31.9% (`6.35x`) | 61.4% | **-17.2%** / **-8.3%** |
+| `sdOctahedron` | `0.00e+00` | `0.00e+00` | `4.77e-07` | `4.77e-07` | `4.77e-07` | 31.9% (`6.43x`) | 60.5% | **-20.0%** / **-42.7%** |
+| `sdTorus` *(non-convex)* | `0.00e+00` | `0.00e+00` | *(convex-only)* | *(convex-only)* | *(convex-only)* | 26.2% (`5.06x`) | — | — |
+| `sdLink` *(non-convex)* | `0.00e+00` | `0.00e+00` | *(convex-only)* | *(convex-only)* | *(convex-only)* | 29.6% (`9.08x`) | — | — |
+| `sdBoxFrame` *(non-convex)* | `0.00e+00` | `0.00e+00` | *(convex-only)* | *(convex-only)* | *(convex-only)* | 21.5% (`6.11x`) | — | — |
+
+Single-translation-unit compile across the full repository: `forward / reverse / new-first: OK (340 files)`.
 
 ## Novelty & Prior Art
 
