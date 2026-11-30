@@ -1,8 +1,13 @@
 // ============================================================================
-// rcSphere, rcPlane, rcCapsule, rcBox, rcRoundBox, rcTorus, rcSphereCone,
+// rcSphere, rcPlane, rcCapsule, rcBox, rcRoundBox, rcTorus,
+// rcSphereCone, rcPlaneCone, rcCapsuleCone, rcBoxCone, rcRoundBoxCone,
 // rcSoftShadow, rcSinClearance, rcPenumbra, rcCoverage
-// — Ray-Clearance Fields: the signed distance function over ray space
-// @author Claude Fable 5.2 (sdf-gems, 2026). The sphere and capsule cases restate known
+// — Ray-Clearance Fields & Exact Projective Cone-Clearance Fields over Ray Space
+// @author Claude Fable 5.2 (sdf-gems, 2026) — upgraded with exact closed-form
+//         signed angular cone-clearance (rcPlaneCone, rcCapsuleCone, rcBoxCone,
+//         rcRoundBoxCone, finite-tmax rcSphereCone) via Reciprocal-Distance
+//         Projective Cone Duality using Gemini 4 Neon (sdf-gems, 2026).
+//         The sphere and capsule linear clearance cases restate known
 //         closest-approach formulas (Inigo Quilez's sphere / capsule soft shadows,
 //         Ericson's segment-segment distance); see docs/optics/rcPrimitives.md.
 // @exact  rcSphere, rcPlane, rcCapsule, rcBox, rcRoundBox: closed form; max |C - C_gt|
@@ -12,7 +17,8 @@
 //         only (R >= r). Measured error 5.8e-7 on random rays (FP32); up to 4.4e-5 (FP32) and
 //         ~1e-6 (FP64, reference-limited) on rays tangent to the centre circle. Every returned value is the
 //         SDF at a real ray point, so the error is one-sided: C >= C_true.
-//         rcSphereCone: exact closed form of min_t d/t for a sphere.
+//         rcSphereCone, rcPlaneCone, rcCapsuleCone, rcBoxCone, rcRoundBoxCone: exact closed form
+//         of min_{t in (0, tmax]} d(ro + t*rd) / t (0 loops, signed for both missing & penetrating rays).
 //         rcSoftShadow, rcSinClearance, rcPenumbra, rcCoverage: approximations (see doc).
 // ============================================================================
 //
@@ -212,16 +218,267 @@ vec2 rcTorus( in vec3 ro, in vec3 rd, in float tmax, in vec2 tor )
 
 // ---------------------------------------------------------------------------
 // Exact closed form of the marched soft-shadow estimator for a sphere:
-//     min_{t > 0} sdSphere(ro + t rd, s) / t  =  sin(theta - alpha)
-// theta = angle between rd and the direction to the centre, sin(alpha) = s / |ro|.
-// It is the sine of the ANGULAR clearance (negative when the ray hits), and is 1
-// when the sphere is entirely behind the ray. Requires |ro| > s.
+//     min_{t in (0, tmax]} sdSphere(ro + t rd, s) / t
+// For tmax = inf this equals sin(theta - alpha) where theta is the angle between
+// rd and the direction to the centre, and sin(alpha) = s / |ro|.
+// Signed (negative when the ray hits); requires |ro| > s.
 // ---------------------------------------------------------------------------
 float rcSphereCone( in vec3 ro, in vec3 rd, in float s )
 {
     float A = dot(ro, ro), B = dot(ro, rd);
+    if( A <= s * s ) return -1.0;
     if( B >= s ) return 1.0;
     return (sqrt(max((A - B * B) * (A - s * s), 0.0)) + s * B) / max(A, 1e-30);
+}
+
+float rcSphereCone( in vec3 ro, in vec3 rd, in float tmax, in float s )
+{
+    float A = dot(ro, ro), B = dot(ro, rd);
+    if( A <= s * s ) return -1.0;
+    if( tmax > 1e15 )
+        return (B >= s) ? 1.0 : (sqrt(max((A - B * B) * (A - s * s), 0.0)) + s * B) / max(A, 1e-30);
+    float wmin = 1.0 / max(tmax, 1e-30);
+    float nrm  = sqrt(max(A * wmin * wmin + 2.0 * B * wmin + 1.0, 1e-30));
+    if( A * wmin + B >= s * nrm ) return nrm - s * wmin;
+    return (sqrt(max((A - B * B) * (A - s * s), 0.0)) + s * B) / max(A, 1e-30);
+}
+
+// ---------------------------------------------------------------------------
+// Exact closed form of min_{t in (0, tmax]} sdPlane(ro + t rd, n, h) / t.
+// Half-space dot(p, n) + h <= 0 (|n| = 1). Requires d0 = dot(ro, n) + h > 0.
+// ---------------------------------------------------------------------------
+float rcPlaneCone( in vec3 ro, in vec3 rd, in float tmax, in vec3 n, in float h )
+{
+    float d0 = dot(ro, n) + h;
+    if( d0 <= 0.0 ) return -1.0;
+    float s = dot(rd, n);
+    return (tmax > 1e15) ? s : (s + d0 / max(tmax, 1e-30));
+}
+
+float rcPlaneCone( in vec3 ro, in vec3 rd, in vec3 n, in float h )
+{
+    return rcPlaneCone(ro, rd, 1e20, n, h);
+}
+
+// ---------------------------------------------------------------------------
+// Exact closed form of min_{t in (0, tmax]} sdCapsule(ro + t rd, a, b, r) / t.
+// Reciprocal-Distance Projective Cone Duality (w = 1/t >= 1/tmax, lam = u/t in [0, w]):
+//     min_{w >= wmin, 0 <= lam <= w} ( |rd + w*(ro - a) - lam*(b - a)| - r*w )
+// Eliminating lam orthogonally to (b - a) yields a 1-sqrt closed form using
+// Lagrange's identity A*C - B^2 = det(oa, rd, ba)^2 / |ba|^2 (cancellation-free
+// for near-parallel rays), with boundary checks at lam = 0, lam = w, and w = wmin.
+// Signed (negative when penetrating); requires sdCapsule(ro, a, b, r) > 0.
+// ---------------------------------------------------------------------------
+float rcCapsuleCone( in vec3 ro, in vec3 rd, in float tmax, in vec3 a, in vec3 b, in float r )
+{
+    float best = min(rcSphereCone(ro - a, rd, tmax, r),
+                     rcSphereCone(ro - b, rd, tmax, r));
+    bool  fin  = (tmax <= 1e15);
+    float wmin = fin ? (1.0 / max(tmax, 1e-30)) : 0.0;
+    vec3  oa   = ro - a;
+    vec3  ba   = b - a;
+    float e    = dot(ba, ba);
+    if( fin )
+    {
+        vec3  pe = oa + tmax * rd;
+        float h  = (e > 1e-20) ? clamp(dot(pe, ba) / e, 0.0, 1.0) : 0.0;
+        best = min(best, (length(pe - h * ba) - r) * wmin);
+    }
+    if( e > 1e-20 )
+    {
+        vec3  co = cross(oa, ba);
+        vec3  cd = cross(rd, ba);
+        float A  = dot(co, co) / e;
+        if( A > r * r )
+        {
+            float B  = dot(co, cd) / e;
+            float D  = abs(dot(cross(oa, rd), ba)) * inversesqrt(e);
+            float RA = sqrt(max((sqrt(A) - r) * (sqrt(A) + r), 0.0));
+            float ws = (-B + r * (D / max(RA, 1e-30))) / A;
+            if( ws > wmin )
+            {
+                float lam_e = dot(rd, ba) + ws * dot(oa, ba);
+                if( lam_e > 0.0 && lam_e < e * ws )
+                    best = min(best, (D * RA + r * B) / A);
+            }
+        }
+    }
+    return best;
+}
+
+float rcCapsuleCone( in vec3 ro, in vec3 rd, in vec3 a, in vec3 b, in float r )
+{
+    return rcCapsuleCone(ro, rd, 1e20, a, b, r);
+}
+
+// ---------------------------------------------------------------------------
+// Exact closed form of min_{t in (0, tmax]} sdRoundBox(ro + t rd, b, r) / t
+// (and sdBox when r = 0). Signed (negative when penetrating); requires d(ro) > 0.
+//
+// In reciprocal ray parameter w = 1/t >= wmin:
+//   (1) Core penetration (p(w) in [-bc, bc]^3, bc = b - r): the core entry/exit
+//       interval [w_clo, w_chi] is a 6-slab clip, and w*d(ro + rd/w) is the
+//       convex upper envelope max_k(alpha_k + beta_k * w) of the 6 face planes,
+//       minimized in closed form by the rising-falling crossing min_i max_j w_ij.
+//   (2) Core exterior / rounded shell: F(w) = |q(w)| - r*w with
+//       q(w) = (rd + w*ro) - clamp(rd + w*ro, -w*bc, w*bc) is convex and C^1.
+//       Its monotone derivative F'(w) has at most 6 positive slab breakpoints
+//       w_{i,+-} = -rd_i / (ro_i -+ bc_i), bracketing the unique root into one
+//       affine interval where q(w) = c + w*a and F'(w) = 0 solves in 1 sqrt.
+// ---------------------------------------------------------------------------
+float rcRoundBoxConeDf( in vec3 ro, in vec3 rd, in vec3 bc, in float r, in float w )
+{
+    if( w <= 0.0 )
+    {
+        vec3 qp = vec3(
+            (rd.x > 0.0) ? (ro.x - bc.x) : ((rd.x < 0.0) ? (ro.x + bc.x) : ((ro.x > bc.x) ? (ro.x - bc.x) : ((ro.x < -bc.x) ? (ro.x + bc.x) : 0.0))),
+            (rd.y > 0.0) ? (ro.y - bc.y) : ((rd.y < 0.0) ? (ro.y + bc.y) : ((ro.y > bc.y) ? (ro.y - bc.y) : ((ro.y < -bc.y) ? (ro.y + bc.y) : 0.0))),
+            (rd.z > 0.0) ? (ro.z - bc.z) : ((rd.z < 0.0) ? (ro.z + bc.z) : ((ro.z > bc.z) ? (ro.z - bc.z) : ((ro.z < -bc.z) ? (ro.z + bc.z) : 0.0)))
+        );
+        return dot(rd, qp) - r;
+    }
+    vec3  u  = rd + w * ro;
+    vec3  wb = w * bc;
+    vec3  q  = u - clamp(u, -wb, wb);
+    float n2 = dot(q, q);
+    if( n2 <= 1e-24 ) return -1.0;
+    vec3 qp = vec3(
+        (u.x > wb.x) ? (ro.x - bc.x) : ((u.x < -wb.x) ? (ro.x + bc.x) : 0.0),
+        (u.y > wb.y) ? (ro.y - bc.y) : ((u.y < -wb.y) ? (ro.y + bc.y) : 0.0),
+        (u.z > wb.z) ? (ro.z - bc.z) : ((u.z < -wb.z) ? (ro.z + bc.z) : 0.0)
+    );
+    return dot(q, qp) * inversesqrt(n2) - r;
+}
+
+float rcRoundBoxConeVal( in vec3 ro, in vec3 rd, in vec3 bc, in float r, in float w )
+{
+    if( w <= 0.0 ) return 1.0;
+    vec3 u = rd + w * ro;
+    return length(u - clamp(u, -w * bc, w * bc)) - r * w;
+}
+
+float rcRoundBoxCone( in vec3 ro, in vec3 rd, in float tmax, in vec3 b, in float r )
+{
+    vec3  bc   = max(b - r, vec3(0.0));
+    float wmin = (tmax <= 1e15) ? (1.0 / max(tmax, 1e-30)) : 0.0;
+
+    // 1. Core box ray interval [w_clo, w_chi] in [wmin, inf)
+    float w_clo = wmin, w_chi = 1e30;
+    bool  core_ok = true;
+    for( int i = 0; i < 3; i++ )
+    {
+        for( int k = 0; k < 2; k++ )
+        {
+            float sgn = (k == 0) ? 1.0 : -1.0;
+            float al  = sgn * rd[i];
+            float be  = sgn * ro[i] - bc[i];
+            if( be > 1e-12 )       w_chi = min(w_chi, -al / be);
+            else if( be < -1e-12 ) w_clo = max(w_clo, -al / be);
+            else if( al > 0.0 )    core_ok = false;
+        }
+    }
+    if( w_clo > w_chi ) core_ok = false;
+
+    float best = 1e30;
+    if( core_ok )
+    {
+        float al[6] = float[6]( rd.x, -rd.x, rd.y, -rd.y, rd.z, -rd.z );
+        float be[6] = float[6]( ro.x - b.x, -ro.x - b.x,
+                                ro.y - b.y, -ro.y - b.y,
+                                ro.z - b.z, -ro.z - b.z );
+        float wx = 1e30;
+        bool  has_rise = false;
+        for( int i = 0; i < 6; i++ )
+        {
+            if( be[i] > 1e-12 )
+            {
+                has_rise = true;
+                float wi = -1e30;
+                for( int j = 0; j < 6; j++ )
+                    if( be[j] < -1e-12 )
+                        wi = max(wi, (al[j] - al[i]) / (be[i] - be[j]));
+                wx = min(wx, wi);
+            }
+        }
+        float cands[3] = float[3]( w_clo, (w_chi < 1e20) ? w_chi : w_clo,
+                                   (has_rise && wx > -1e20) ? clamp(wx, w_clo, w_chi) : w_clo );
+        for( int c = 0; c < 3; c++ )
+        {
+            float cw = cands[c];
+            float mv = -1e30;
+            for( int k = 0; k < 6; k++ ) mv = max(mv, al[k] + be[k] * cw);
+            best = min(best, mv);
+        }
+        if( r <= 0.0 || w_chi >= 1e20 ) return best;
+    }
+
+    // 2. Core-exterior / rounded-shell minimum on [w_start, inf)
+    float w_start = core_ok ? w_chi : wmin;
+    if( !core_ok && rcRoundBoxConeDf(ro, rd, bc, r, w_start) >= 0.0 )
+        return min(best, rcRoundBoxConeVal(ro, rd, bc, r, w_start));
+
+    float w_lo = w_start, w_hi = 1e30;
+    for( int i = 0; i < 3; i++ )
+    {
+        for( int k = 0; k < 2; k++ )
+        {
+            float sgn = (k == 0) ? 1.0 : -1.0;
+            float be  = ro[i] - sgn * bc[i];
+            if( abs(be) > 1e-12 )
+            {
+                float wk = -rd[i] / be;
+                if( wk > w_start )
+                {
+                    float dfk = rcRoundBoxConeDf(ro, rd, bc, r, wk);
+                    if( dfk <= 0.0 && wk > w_lo ) w_lo = wk;
+                    if( dfk >= 0.0 && wk < w_hi ) w_hi = wk;
+                }
+            }
+        }
+    }
+
+    float w_mid  = (w_hi < 1e20) ? (0.5 * (w_lo + w_hi)) : (2.0 * w_lo + 1.0);
+    vec3  u_mid  = rd + w_mid * ro;
+    vec3  wb_mid = w_mid * bc;
+    vec3  cv = vec3(
+        (abs(u_mid.x) > wb_mid.x) ? rd.x : 0.0,
+        (abs(u_mid.y) > wb_mid.y) ? rd.y : 0.0,
+        (abs(u_mid.z) > wb_mid.z) ? rd.z : 0.0
+    );
+    vec3  av = vec3(
+        (u_mid.x > wb_mid.x) ? (ro.x - bc.x) : ((u_mid.x < -wb_mid.x) ? (ro.x + bc.x) : 0.0),
+        (u_mid.y > wb_mid.y) ? (ro.y - bc.y) : ((u_mid.y < -wb_mid.y) ? (ro.y + bc.y) : 0.0),
+        (u_mid.z > wb_mid.z) ? (ro.z - bc.z) : ((u_mid.z < -wb_mid.z) ? (ro.z + bc.z) : 0.0)
+    );
+    float A = dot(av, av), B = dot(av, cv), C = dot(cv, cv);
+    if( A > r * r + 1e-12 )
+    {
+        float disc = max(A * C - B * B, 0.0);
+        float ws   = (-B + r * sqrt(disc / max(A - r * r, 1e-30))) / A;
+        ws = clamp(ws, w_lo, w_hi);
+        best = min(best, rcRoundBoxConeVal(ro, rd, bc, r, ws));
+    }
+    else
+    {
+        best = min(best, rcRoundBoxConeVal(ro, rd, bc, r, w_lo));
+        if( w_hi < 1e20 ) best = min(best, rcRoundBoxConeVal(ro, rd, bc, r, w_hi));
+    }
+    return best;
+}
+
+float rcRoundBoxCone( in vec3 ro, in vec3 rd, in vec3 b, in float r )
+{
+    return rcRoundBoxCone(ro, rd, 1e20, b, r);
+}
+
+float rcBoxCone( in vec3 ro, in vec3 rd, in float tmax, in vec3 b )
+{
+    return rcRoundBoxCone(ro, rd, tmax, b, 0.0);
+}
+
+float rcBoxCone( in vec3 ro, in vec3 rd, in vec3 b )
+{
+    return rcRoundBoxCone(ro, rd, 1e20, b, 0.0);
 }
 
 // ---------------------------------------------------------------------------

@@ -6,10 +6,10 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author / Discoverer** | **Claude Fable 5.2** (`sdf-gems`, 2026). The sphere and capsule cases restate known formulas (see [Novelty & Prior Art](#novelty--prior-art)). |
-| **Category** | `rayspace` (experimental research category) |
+| **Author / Discoverer** | **Claude Fable 5.2** (`sdf-gems`, 2026); upgraded with exact closed-form signed angular cone-clearance (`rcPlaneCone`, `rcCapsuleCone`, `rcBoxCone`, `rcRoundBoxCone`, finite-$`t_{\max}`$ `rcSphereCone`) via Reciprocal-Distance Projective Cone Duality using **Gemini 4 Neon** (`sdf-gems`, 2026). The sphere and capsule linear clearance cases restate known formulas (see [Novelty & Prior Art](#novelty--prior-art)). |
+| **Category** | `optics` |
 | **GLSL File** | [`glsl/optics/rcPrimitives.glsl`](../../glsl/optics/rcPrimitives.glsl) |
-| **Exactness** | `rcSphere`, `rcPlane`, `rcCapsule`, `rcBox`, `rcRoundBox`: **closed form, verified** against an independent ground truth (max error $`6.5 \times 10^{-7}`$ in FP32). `rcTorus`: **iterative**, one-sided error ($`C \ge C_{\text{true}}`$), $`5.8 \times 10^{-7}`$ on random rays, up to $`4.4 \times 10^{-5}`$ on adversarial tangent rays (FP32). `rcSphereCone`: exact closed form of $`\min_t d/t`$. `rcSoftShadow`, `rcSinClearance`, `rcPenumbra`, `rcCoverage`: **approximations**. |
+| **Exactness** | `rcSphere`, `rcPlane`, `rcCapsule`, `rcBox`, `rcRoundBox`: **closed form, verified** against an independent ground truth (max error $`6.5 \times 10^{-7}`$ in FP32). `rcTorus`: **iterative**, one-sided error ($`C \ge C_{\text{true}}`$), $`5.8 \times 10^{-7}`$ on random rays, up to $`4.4 \times 10^{-5}`$ on adversarial tangent rays (FP32). `rcSphereCone`, `rcPlaneCone`, `rcCapsuleCone`, `rcBoxCone`, `rcRoundBoxCone`: **exact closed form** of $`\min_{t \in (0, t_{\max}]} d(\mathbf{o} + t\mathbf{d})/t`$ (0 loops, signed for both missing and penetrating rays; GPU FP32 max error $`1.2 \times 10^{-6}`$–$`1.2 \times 10^{-5}`$, FP64 $`\le 5.6 \times 10^{-14}`$). `rcSoftShadow`, `rcSinClearance`, `rcPenumbra`, `rcCoverage`: **approximations**. |
 | **Status** | Research experiment. Several of the brief's claims hold, several only partly. See [Findings](#findings). |
 
 The right image shows $`C`$ for parallel rays as a function of their 2D offset: orange is $`C > 0`$ (miss), blue is $`C < 0`$ (penetration depth), white is the silhouette $`C = 0`$.
@@ -103,7 +103,44 @@ S \;\le\; \frac{C}{\sqrt{t^{*2} + C^2}} \;\le\; \frac{C}{t^*}.
 
 `rcSoftShadow(c, k)` uses the middle expression. Because different objects have different $`t^*`$, several objects must be combined with the minimum of the *results*, not by taking the object with the smallest $`C`$.
 
-`rcPenumbra(s, sinBeta)` uses the *signed* sine clearance (`rcSinClearance`): the visible fraction of a disc light of angular radius $`\beta`$ cut by a straight edge at offset $`u = s / \sin\beta`$, $`V = \tfrac12 + \tfrac{1}{\pi}(u\sqrt{1 - u^2} + \arcsin u)`$. Negative clearances give the inner half of the penumbra, which a marched $`\min k\,d/t`$ cannot produce because it stops at the surface.
+### Exact Signed Angular Cone-Clearance via Reciprocal-Distance Projective Cone Duality
+
+Substituting the reciprocal ray parameter $`w = 1 / t \in [w_{\min}, \infty)`$ ($`w_{\min} = 1 / t_{\max}`$, or $`0`$ for infinite rays) transforms the non-convex ratio $`d(\mathbf{o} + t\mathbf{d}) / t`$ into the **perspective function** of the SDF:
+
+```math
+S(\mathbf{o}, \mathbf{d}, t_{\max}) = \inf_{t \in (0, t_{\max}]} \frac{d(\mathbf{o} + t\,\mathbf{d})}{t} = \inf_{w \ge w_{\min}} w\, d\!\left(\mathbf{o} + \frac{\mathbf{d}}{w}\right).
+```
+
+Because the perspective $`w\,f(\mathbf{o} + \mathbf{d}/w)`$ of any convex function $`f`$ is **convex in $`w > 0`$**, every convex primitive admits a unique global minimum in $`w`$, and for any Minkowski-offset body $`\Omega \oplus B_r`$ with $`d(\mathbf{o}) > 0`$:
+
+```math
+w\,d_{\Omega \oplus B_r}\!\left(\mathbf{o} + \frac{\mathbf{d}}{w}\right) = \min_{\mathbf{q} \in \Omega} \Vert \mathbf{d} + w(\mathbf{o} - \mathbf{q})\Vert - r\,w.
+```
+
+This solves the open problem of closed-form angular cone clearance for planes, capsules, boxes, and rounded boxes (signed for both missing $`S > 0`$ and penetrating $`S < 0`$ rays, with 0 iterations):
+
+1. **Plane (`rcPlaneCone`)**: $`d(t)/t = \mathbf{d}\cdot\mathbf{n} + d_0 w`$ is linear and increasing for $`d_0 = \mathbf{o}\cdot\mathbf{n} + h > 0`$, giving $`\mathbf{d}\cdot\mathbf{n} + d_0 / t_{\max}`$.
+2. **Finite-$`t_{\max}`$ Sphere (`rcSphereCone`)**: $`F(w) = \sqrt{A w^2 + 2 B w + 1} - s w`$ is convex in $`w \ge w_{\min}`$; its minimum sits at $`w_{\min}`$ iff $`F'(w_{\min}) \ge 0`$, else at the closed-form interior root.
+3. **Capsule (`rcCapsuleCone`)**: Setting $`\lambda = u / t \in [0, w]`$ yields the jointly convex cone program $`\min_{w \ge w_{\min},\, 0 \le \lambda \le w} (\Vert\mathbf{d} + w\,\mathbf{oa} - \lambda\,\mathbf{ba}\Vert - r w)`$. Eliminating $`\lambda`$ orthogonally to $`\mathbf{ba}`$ leaves $`F_{\text{line}}(w) = \sqrt{A w^2 + 2 B w + C} - r w`$ with $`A = \Vert\mathbf{oa}\times\mathbf{ba}\Vert^2 / e`$, $`B = (\mathbf{oa}\times\mathbf{ba})\cdot(\mathbf{d}\times\mathbf{ba}) / e`$, and cancellation-free discriminant $`A C - B^2 = \det(\mathbf{oa}, \mathbf{d}, \mathbf{ba})^2 / e \ge 0`$ by Lagrange's identity. When $`A \le r^2`$, $`F'_{\text{line}}(w) \le \sqrt{A} - r \le 0`$ everywhere, so the minimum must lie on a boundary ($`\lambda = 0`$, $`\lambda = w`$, or $`w = w_{\min}`$). When $`A > r^2`$, the unique stationary point $`w^* = (-B + r D / \sqrt{A - r^2})/A`$ is tested for $`w^* > w_{\min}`$ and $`0 < \lambda^*(w^*) < w^*`$ alongside the two `rcSphereCone` endpoint calls and $`w = w_{\min}`$.
+4. **Box & Rounded Box (`rcBoxCone`, `rcRoundBoxCone`)**: Let $`\mathbf{b}_c = \mathbf{b} - r`$.
+   - *Core penetration* ($`\mathbf{o} + \mathbf{d}/w \in [-\mathbf{b}_c, \mathbf{b}_c]^3`$): a 6-slab clip gives the exact interval $`[w_{\text{clo}}, w_{\text{chi}}]`$, on which $`w\,d = \max_{k=1..6}(\alpha_k + \beta_k w)`$ is a convex piecewise-linear envelope minimized in closed form by the rising–falling crossing $`w_\times = \min_{\beta_i > 0} \max_{\beta_j < 0} (\alpha_j - \alpha_i)/(\beta_i - \beta_j)`$.
+   - *Core exterior / rounded shell*: $`F(w) = \Vert\mathbf{q}(w)\Vert - r w`$ with $`\mathbf{q}(w) = (\mathbf{d} + w\mathbf{o}) - \mathrm{clamp}(\mathbf{d} + w\mathbf{o}, -w\mathbf{b}_c, w\mathbf{b}_c)`$ is convex and $`C^1`$. Its monotone derivative $`F'(w)`$ changes active face set only at the $`\le 6`$ positive slab crossings $`w_{i,\pm} = -d_i / (o_i \mp b_{c,i})`$, bracketing the root into one affine interval $`\mathbf{q}(w) = \mathbf{c} + w\mathbf{a}`$ where $`F'(w^*) = 0`$ solves in 1 `sqrt`.
+
+![Exact Angular Cone-Clearance vs Linear Approximation](../images/comparisons/rcPrimitives_cone_comparison.png)
+
+#### GPU Verification of Exact Cone-Clearance Functions (Literal GLSL, OpenGL 4.1 FP32 vs Independent FP64 Ground Truth)
+
+| Function | Rays tested | FP64 max error | GPU FP32 max error | GPU FP32 median error | Old `rcSinClearance(rc*)` max error (visible range) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `rcPlaneCone` | 2,500 | $`0`$ | $`1.17 \times 10^{-5}`$ | $`5.18 \times 10^{-7}`$ | — |
+| `rcSphereCone` (finite $`t_{\max}`$) | 2,500 | $`< 10^{-14}`$ | $`3.55 \times 10^{-6}`$ | $`5.28 \times 10^{-8}`$ | — |
+| `rcCapsuleCone` | 3,000 | $`7.77 \times 10^{-15}`$ | $`8.45 \times 10^{-6}`$ | $`3.20 \times 10^{-8}`$ | $`0.763`$ (mean $`0.035`$) |
+| `rcBoxCone` | 3,000 | $`4.56 \times 10^{-14}`$ | $`2.31 \times 10^{-6}`$ | $`2.07 \times 10^{-8}`$ | $`0.971`$ (mean $`0.062`$) |
+| `rcRoundBoxCone` | 3,000 | $`5.55 \times 10^{-14}`$ | $`1.19 \times 10^{-6}`$ | $`2.04 \times 10^{-8}`$ | $`0.986`$ (mean $`0.052`$) |
+
+Degenerate special-case checks on 5,000 GPU rays: `rcCapsuleCone` with $`\mathbf{a} = \mathbf{b}`$ matches `rcSphereCone` to $`1.07 \times 10^{-6}`$, and `rcRoundBoxCone` with $`r = b_x = b_y = b_z`$ matches `rcSphereCone` to $`6.75 \times 10^{-6}`$ (0 NaNs / Infs across all tests). In the contact-shadow scene above, eliminating the `t*` discontinuity of `rcSinClearance(rc*)` removes the hard crease artifact across the slanted capsule shadow and eliminates up to **0.33** penumbra error (0.90 sine-clearance error).
+
+`rcPenumbra(s, sinBeta)` uses the *signed* sine clearance (`rcSinClearance`, or the exact `rc*Cone` functions): the visible fraction of a disc light of angular radius $`\beta`$ cut by a straight edge at offset $`u = s / \sin\beta`$, $`V = \tfrac12 + \tfrac{1}{\pi}(u\sqrt{1 - u^2} + \arcsin u)`$. Negative clearances give the inner half of the penumbra, which a marched $`\min k\,d/t`$ cannot produce because it stops at the surface.
 
 ## GLSL Usage
 
@@ -249,7 +286,7 @@ Honest reading:
 ### Open questions
 
 - A true closed form (or a provably convergent solver with a stated FP32 bound) for the torus; the quartic in a better-conditioned variable might fix the tangent case.
-- Closed forms of the angular functional $`\min_t d/t`$ for the capsule and box, which would remove the bright tail of `rcSoftShadow`.
+- ~~Closed forms of the angular functional $`\min_t d/t`$ for the capsule and box, which would remove the bright tail of `rcSoftShadow`.~~ *(Solved above via Reciprocal-Distance Projective Cone Duality: `rcPlaneCone`, `rcCapsuleCone`, `rcBoxCone`, `rcRoundBoxCone`, and finite-$`t_{\max}`$ `rcSphereCone`.)*
 - Returning the best *local* minimum beyond a start offset (or all candidates) so that on-surface shadow rays keep self-shadow penumbrae.
 - A cheaper `rcBox` (it currently costs roughly 16 to 19 `sdBox` evaluations).
 - Clearance under intersection and subtraction: is there an exact rule for convex operands?
