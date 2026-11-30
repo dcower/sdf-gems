@@ -1,11 +1,18 @@
 // ============================================================================
-// mdMedialRadius — Closed-Form Medial Radius Fields paired with exact SDFs
+// mdMedialRadius — Closed-Form Medial Radius Fields & Exterior Medial-Ball Sphere Tracing
 //   mdSphere, mdBox, mdRoundBox, mdCapsule, mdCylinder, mdTorus, mdTorusExterior,
 //   mdSpheroid, mdCone, mdEllipsoidFoot, mdEllipsoidFromSdg
 //   + operators mdOffset, mdOffsetIsExact, mdThickness, mdSkeleton
-// @author Claude Fable 5.2 (sdf-gems, 2026)
+//   + exterior medial-ball ray stepping: mdRayStep, mdUnionConvexRadius,
+//     mdgTorusExterior, mdgCutHollowSphereExterior, mdgDeathStarExterior
+// @author Claude Fable 5.2 (sdf-gems, 2026) — upgraded with Maximal Exterior
+//         Medial-Ball Sphere Tracing (mdRayStep, mdUnionConvexRadius,
+//         mdgTorusExterior, mdgCutHollowSphereExterior, mdgDeathStarExterior)
+//         using Gemini 4 Neon (sdf-gems, 2026).
 // @exact  d: Yes (same exact SDFs as the sd* primitives, re-derived here so the file is self-contained).
 //         rho: closed form, verified against two independent ground truths (see docs/duality/mdMedialRadius.md).
+//         mdRayStep: unconditionally conservative (0.0% overstep on non-convex shapes & convex unions,
+//         reduces to exact supporting-plane jump at rhoExt = inf and sphere tracing at rhoExt = d).
 //         mdSkeleton: NOT a distance bound from below (it is an upper bound on the distance to the medial axis).
 //
 // Every md* function returns vec2(d, rho):
@@ -215,6 +222,113 @@ float mdEllipsoidFoot( vec3 x, vec3 r )
 vec2 mdEllipsoidFromSdg( vec4 dg, vec3 p, vec3 r )
 {
     return vec2(dg.x, mdEllipsoidFoot(p - dg.x * dg.yzw, r));
+}
+
+// ---------------------------------------------------------------------------
+// Maximal Exterior Medial-Ball Sphere Tracing (Non-Convex Certified Acceleration)
+// ---------------------------------------------------------------------------
+// For ANY closed set Omega (convex or non-convex), at an exterior point p with
+// exact 1-jet dg = vec4(d, n) (d > 0, |n| = 1) and exterior medial radius
+// rhoExt >= d at the foot point c = p - d*n, the open medial ball
+//     B( c + rhoExt * n, rhoExt ) = B( p + (rhoExt - d) * n, rhoExt )
+// is unconditionally disjoint from Omega and contains p.
+//
+// mdRayStep returns the exact chord exit distance along unit ray direction rd
+// from this certified empty ball (cancellation-free in kappa = 1 / rhoExt):
+//   - Always >= d, with 0.0% overstep on arbitrarily non-convex bodies.
+//   - At rhoExt = SDF_GEMS_MD_INFINITY (kappa = 0): exact supporting-plane jump
+//     d / (-dot(rd, n)), returning SDF_GEMS_MD_INFINITY (certified miss) if dot(rd, n) >= 0.
+//   - At grazing dot(rd, n) = 0: leaps by sqrt(d * (2*rhoExt - d)) >> d.
+float mdRayStep( in vec4 dg, in float rhoExt, in vec3 rd )
+{
+    float d = dg.x;
+    if( d <= 0.0 ) return d;
+    float vn = dot(rd, dg.yzw);
+    if( rhoExt >= 1e14 )
+        return (vn < -1e-12) ? min(d / (-vn), SDF_GEMS_MD_INFINITY) : SDF_GEMS_MD_INFINITY;
+    float rho   = max(rhoExt, d);
+    float kappa = 1.0 / rho;
+    float u     = max(1.0 - kappa * d, 0.0);
+    float b     = u * (-vn);
+    float c0    = 0.5 * d * (1.0 + u);
+    float s     = sqrt(max(b * b + 2.0 * kappa * c0, 0.0));
+    return (b >= 0.0) ? (2.0 * c0) / max(b + s, 1e-30) : (-b + s) * rho;
+}
+
+// Certified exterior medial radius lower bound for the union of two CONVEX bodies
+// with exact 1-jets dgA, dgB (0 extra SDF evaluations). Assumes min(dgA.x, dgB.x) > 0.
+// For a union of N convex bodies, take min over all j != i* of mdUnionConvexRadius(dg_i*, dg_j).
+float mdUnionConvexRadius( in vec4 dgA, in vec4 dgB )
+{
+    float dNear = min(dgA.x, dgB.x);
+    float dFar  = max(dgA.x, dgB.x);
+    float omc   = 1.0 - dot(dgA.yzw, dgB.yzw);
+    return (omc <= 1e-7) ? SDF_GEMS_MD_INFINITY : min(dNear + (dFar - dNear) / omc, SDF_GEMS_MD_INFINITY);
+}
+
+// Ring torus (R > r): exact 1-jet vec4(d, grad) + exact exterior medial radius rhoExt.
+vec4 mdgTorusExterior( in vec3 p, in vec2 t, out float rhoExt )
+{
+    float w2 = dot(p.xz, p.xz);
+    float w  = sqrt(w2);
+    vec2  er = (w > 1e-15) ? (p.xz / w) : vec2(1.0, 0.0);
+    vec2  k  = vec2(w - t.x, p.y);
+    float l  = length(k);
+    vec2  kn = (l > 1e-15) ? (k / l) : vec2(1.0, 0.0);
+    rhoExt   = (k.x < -1e-12) ? min(max(t.x * l / (-k.x), t.x) - t.y, SDF_GEMS_MD_INFINITY) : SDF_GEMS_MD_INFINITY;
+    return vec4(l - t.y, kn.x * er.x, kn.y, kn.x * er.y);
+}
+
+// Cut hollow sphere (radius r, cut height h in (-r, r), half-thickness th):
+// exact 1-jet vec4(d, grad) + exact exterior medial radius rhoExt.
+vec4 mdgCutHollowSphereExterior( in vec3 p, in float r, in float h, in float th, out float rhoExt )
+{
+    float wRim = sqrt(max((r - h) * (r + h), 0.0));
+    float pxz  = length(p.xz);
+    vec2  er   = (pxz > 1e-15) ? (p.xz / pxz) : vec2(1.0, 0.0);
+    if( wRim * p.y >= h * pxz )
+    {
+        vec2  v  = vec2(pxz - wRim, p.y - h);
+        float l  = length(v);
+        vec2  vn = (l > 1e-15) ? (v / l) : vec2(0.0, 1.0);
+        rhoExt   = (vn.x < -1e-12) ? min(wRim / (-vn.x) - th, SDF_GEMS_MD_INFINITY) : SDF_GEMS_MD_INFINITY;
+        return vec4(l - th, vn.x * er.x, vn.y, vn.x * er.y);
+    }
+    float ls  = length(vec2(pxz, p.y));
+    float sgn = (ls >= r) ? 1.0 : -1.0;
+    vec2  sn  = (ls > 1e-15) ? (sgn * vec2(pxz, p.y) / ls) : vec2(0.0, -1.0);
+    rhoExt    = (ls >= r) ? SDF_GEMS_MD_INFINITY : max(r - th, 0.0);
+    return vec4(abs(ls - r) - th, sn.x * er.x, sn.y, sn.x * er.y);
+}
+
+// Death Star (sphere of radius ra minus sphere of radius rb offset by dSep along +y):
+// exact 1-jet vec4(d, grad) + certified exterior medial radius rhoExt.
+vec4 mdgDeathStarExterior( in vec3 p, in float ra, in float rb, in float dSep, out float rhoExt )
+{
+    float a   = (ra * ra - rb * rb + dSep * dSep) / (2.0 * dSep);
+    float b   = sqrt(max((ra - a) * (ra + a), 0.0));
+    float pxz = length(p.xz);
+    vec2  er  = (pxz > 1e-15) ? (p.xz / pxz) : vec2(1.0, 0.0);
+    if( p.y * b - pxz * a > dSep * max(b - pxz, 0.0) )
+    {
+        vec2  v  = vec2(pxz - b, p.y - a);
+        float l  = length(v);
+        vec2  vn = (l > 1e-15) ? (v / l) : vec2(0.0, 1.0);
+        rhoExt   = (vn.x < -1e-12) ? min(b / (-vn.x), SDF_GEMS_MD_INFINITY) : SDF_GEMS_MD_INFINITY;
+        return vec4(l, vn.x * er.x, vn.y, vn.x * er.y);
+    }
+    float la = length(vec2(pxz, p.y));
+    float lb = length(vec2(pxz, p.y - dSep));
+    float da = la - ra, db = rb - lb;
+    if( da >= db )
+    {
+        vec2 sn = (la > 1e-15) ? (vec2(pxz, p.y) / la) : vec2(1.0, 0.0);
+        rhoExt  = SDF_GEMS_MD_INFINITY;
+        return vec4(da, sn.x * er.x, sn.y, sn.x * er.y);
+    }
+    vec2 sn = (lb > 1e-15) ? (-vec2(pxz, p.y - dSep) / lb) : vec2(0.0, -1.0);
+    rhoExt  = rb;
+    return vec4(db, sn.x * er.x, sn.y, sn.x * er.y);
 }
 
 #endif // SDF_GEMS_HAS_MD_MEDIAL_RADIUS
