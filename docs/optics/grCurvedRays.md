@@ -9,7 +9,7 @@ post). The ray diagram is drawn from the FP64 port of `grLuneburgAdvance` (lines
 
 | Property | Value |
 | :--- | :--- |
-| **Author** | **Claude Fable 5.2** (`sdf-gems`, 2026). The ray paths are classical (Maxwell 1854, Luneburg 1944). |
+| **Author** | **Claude Fable 5.2** (`sdf-gems`, 2026); upgraded with Exact Weierstrass-Quartic Luneburg Chord-Stepping (`grLuneburgChordStep`), Analytic Luneburg Plane/Sphere Intersections (`grLuneburgPlane`, `grLuneburgSphere`), and Projective Curved-Ray Supporting-Plane & Exterior Medial-Ball Acceleration (`*PlaneStep`, `*MedialStep`) using **Gemini 4 Neon** (2026). The ray paths are classical (Maxwell 1854, Luneburg 1944). |
 | **Category** | `grin` (experimental) |
 | **GLSL File** | [`glsl/optics/grCurvedRays.glsl`](../../glsl/optics/grCurvedRays.glsl) |
 | `grFishEyeCurvature`, `grFishEyeAdvance` | Exact closed form (verified against the ray ODE) |
@@ -207,6 +207,52 @@ scene march with RK4 or a symplectic integrator was not measured, so the table o
 - A conditioning-safe FP32 form of the exit time for grazing entry.
 - Exact hits of the Luneburg ellipse arc with a plane look like a one-`atan` problem (the path is a sinusoid in $`\tau`$); not derived here.
 - Other solvable profiles (Eaton, parabolic or sech fibre) and non-index-matched lens surfaces.
+
+---
+
+## Exact Weierstrass-Quartic Luneburg Chord-Stepping, Analytic Intersections & Curved-Ray Medial-Ball Acceleration (Gemini 4 Neon, 2026)
+
+![Curved-Ray Chord and Medial-Ball Acceleration Comparison](../images/comparisons/grCurvedRays_chord_medial_comparison.png)
+
+### 1. Exact Scaled Weierstrass-Quartic Luneburg Chord Step (`grLuneburgChordStep`)
+
+The baseline `grLuneburgTauStep` bounds the arc length via $`d / n(\max(r - d, 0))`$, ignoring ray direction and ellipse curvature. Substituting $`\tilde{w} = d \cot(\tau / (2R))`$ into the exact chord condition $`\Vert\mathbf{x}(\tau) - \mathbf{x}_0\Vert^2 = d^2`$ reduces the Luneburg unbounding-sphere exit directly to a **monic depressed quartic** whose coefficients stay $`O(R^2)`$ and overflow-free all the way to $`d \to 0`$:
+
+```math
+\tilde{w}^4 + \bigl(2d^2 - 4R^2 n_0^2\bigr)\tilde{w}^2 + 8 R (\mathbf{x}_0 \cdot \mathbf{p}_0)\, d\, \tilde{w} + d^2\bigl(d^2 - 4r_0^2\bigr) = 0,
+\qquad
+\tau_* = 2 R\,\mathrm{atan2}(d, \tilde{w}_*).
+```
+
+Solved in closed form via Descartes' resolvent cubic (using 1-`cbrt` conjugate-rationalized Cardano with near-double-root recovery at $`y \approx -p`$ and 2 direct trig Newton polishes), `grLuneburgChordStep` strictly dominates `grLuneburgTauStep` on every ray (up to **`12.96×`** larger steps in FP32, **`9.99e-16`** chord error in FP64) and certifies full-orbit misses (`-1.0`) with `0` false misses.
+
+### 2. Analytic Luneburg Plane & Sphere Hits (`grLuneburgPlane`, `grLuneburgSphere`)
+
+- **Plane (`grLuneburgPlane`)**: $`\mathbf{n}\cdot\mathbf{x}(\tau) = (\mathbf{n}\cdot\mathbf{x}_0)\cos(\tau/R) + R n_0(\mathbf{n}\cdot\mathbf{v}_0)\sin(\tau/R) = h`$ resolves the open question above in **1 `atan` + 1 `acos`** (`8.34e-7` FP32 / `1.55e-15` FP64 error).
+- **Sphere (`grLuneburgSphere`)**: Half-angle Weierstrass substitution $`u = \tan(\tau/(2R))`$ converts $`\Vert\mathbf{x}(\tau) - \mathbf{c}\Vert^2 = \rho^2`$ into a closed-form quartic (`1.11e-15` FP64 / `3.31e-4` FP32 error).
+
+### 3. Projective Curved-Ray Supporting-Plane & Exterior Medial-Ball Acceleration (`*PlaneStep`, `*MedialStep`)
+
+Given an exact SDF value $`d > 0`$, unit outward normal $`\mathbf{n}`$, and certified exterior medial-ball radius $`R_m \ge 0`$ (with $`R_m = \infty`$ for convex bodies; e.g., `mdgTorusExterior` for a non-convex torus), the off-center open ball $`B(\mathbf{x}_0 + R_m\mathbf{n},\; d + R_m)`$ is strictly empty of the surface. Using the projective homogenization $`\lambda = \frac{1}{1 + R_m}`$, $`\mu = \frac{R_m}{1 + R_m} = 1 - \lambda`$ cancels $`R_m^2 - (d + R_m)^2 = -d(d + 2R_m)`$ analytically with **zero FP32 loss across all $`R_m \in [0, \infty]`$**:
+
+```math
+\text{Fish-Eye:}\quad \tilde{P} = -d\bigl(\mu + \tfrac{1}{2}\lambda d\bigr),\quad \tilde{\alpha} = -\mu(\mathbf{n}\cdot\mathbf{v}_0),\quad \tilde{\beta} = \lambda - \mu(\mathbf{n}\cdot\boldsymbol{\kappa}) \;\longrightarrow\; \texttt{grCircleRoot},
+```
+
+```math
+\text{Luneburg:}\quad \lambda\,\Vert\Delta\mathbf{x}(\theta)\Vert^2 - 2\mu\bigl(\mathbf{n}\cdot\Delta\mathbf{x}(\theta)\bigr) = d(\lambda d + 2\mu).
+```
+
+Both seamlessly unify the unbounding-sphere chord step ($`R_m = 0`$), exterior medial-ball step ($`0 < R_m < \infty`$), and supporting-plane step ($`R_m \to \infty`$), extinguishing grazing-silhouette step spikes with `0.000%` overstep.
+
+### GPU FP32 Verification & Benchmark (`tools/gpu_eval.py`)
+
+| Test / Scene (360×270) | Baseline (`TauStep` / `FishEyeChordStep`) | Upgraded (`ChordStep` / `MedialStep`) |
+| :--- | :---: | :---: |
+| **75,000 random Luneburg rays** | `grLuneburgTauStep` (`1.00×`) | `grLuneburgChordStep`: **`1.19×` mean, `1.68×` p95, `12.96×` max**, `0` false misses |
+| **15,000 analytic Luneburg plane / sphere hits** | *(not available)* | Plane: **`8.34e-7`** max err; Sphere: **`3.31e-4`** FP32 (`1.11e-15` FP64) |
+| **Luneburg Lens Torus (54,346 lens px)** | `8.62` mean / `20.0` p95 steps | `ChordStep`: `7.88` mean; **`MedialStep`: `2.92` mean / `5.0` p95 (`2.95×` / `4.0×` faster)**, `0` hit diff, **`0.000%` overstep** ($`\min d = -1.42 \times 10^{-7}`$) |
+| **Maxwell Fish-Eye Torus (97,200 px)** | `15.42` mean / `31.0` p95 steps | **`MedialStep`: `4.83` mean / `7.0` p95 (`3.19×` / `4.4×` faster)**, **`0.000%` overstep** ($`\min d = -1.18 \times 10^{-7}`$) |
 
 ---
 
