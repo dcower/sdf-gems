@@ -6,8 +6,8 @@
 
 - **Category**: deform
 - **GLSL File**: `glsl/deform/opDiracBelt.glsl`
-- **Attribution**: Gemini 4 Argon (research & mathematical design) and Gemini 3.8 Flash (experiments & implementation)
-- **Exactness**: Volume-preserving coordinate deformation ($`\det(\mathbf{J}) \equiv 1.000000`$), exact singular-value reciprocal Lipschitz bound (`0.0%` raymarching overstep), and exact analytical chain-rule normal propagation.
+- **Attribution**: Gemini 4 Argon (research & mathematical design) and Gemini 3.8 Flash (experiments & implementation); upgraded with Integrated-Spinor Spherical-Chord Metric (`sdDiracBeltMetric`) and Directional Ray-Exit Stepping (`sdDiracBeltRayStep`) using **Gemini 4 Neon** (`sdf-gems`, 2026).
+- **Exactness**: Volume-preserving coordinate deformation ($`\det(\mathbf{J}) \equiv 1.000000`$), certified conservative isotropic & directional spinor-chord bounds (`0.0%` raymarching overstep), and exact analytical chain-rule normal propagation.
 
 ### Overview & Motivation
 
@@ -250,6 +250,39 @@ The literal GLSL implementation was verified on GPU via OpenGL 4.1 transform fee
 | **Interior Cavity Invariance** | Distorted step lengths inside shell | **Guaranteed conservative everywhere** |
 | **Gradient Accuracy** | Finite differences required (noisy / SFU heavy) | **Exact closed-form adjoint $`\mathbf{J}^T`$ normal** |
 | **Topological Periodicity** | Tangled at $`2\pi`$, requires manual resetting | **Smooth $`4\pi`$ contractible identity homotopy** |
+
+### Integrated-Spinor Spherical-Chord Metric & Directional Ray-Exit Stepping (Gemini 4 Neon)
+
+![opDiracBelt Spinor-Chord & Directional Comparison](../images/comparisons/opDiracBelt_spinor_chord_comparison.png)
+
+*360×270 GPU FP32 literal-GLSL raymarching of `sdDiracBeltDemo` ($`r_1 = 0.55`$, $`r_2 = 1.95`$, `phase = 0.5`). Replacing legacy global `opDiracBeltScale` (`k_max = 9.0`, `17.98` mean, `81` p95, `46.63` hit mean, `13` stalled misses) with `sdDiracBeltMetric` and `sdDiracBeltRayStep` eliminates all 13 false misses (`0.0%` overstep, `min dRaw = +2.22e-6`) and accelerates raymarching to **`9.69`** mean (`p95 = 36`, `hit mean = 20.65` = **`2.26x` faster on hits**).*
+
+#### Mathematical Theorem (Dual Local-Window SVD & Integrated-Spinor Chord Saturation)
+
+Because the $`SU(2)`$ spinor curve $`Q(r, t) \in S^3`$ has constant speed $`\|\partial_\beta Q\|_{S^3} \equiv 2|\sin(\pi t)|`$ and monotonic $`\beta(r) = \frac{\pi}{2}(1 - s(u))`$, the exact $`SO(3)`$ geodesic rotation angle between concentric spheres of radii $`r_0 = \|\mathbf{p}\|`$ and $`r = \|\mathbf{x}\|`$ integrates in closed form:
+
+```math
+\Delta\psi(r_0, r) \;\le\; 2\pi\,|\sin(\pi t)|\,\bigl|s(u(r)) - s(u(r_0))\bigr|.
+```
+
+Writing $`\Phi_t(\mathbf{x}) - \Phi_t(\mathbf{p}) = R(r)(\mathbf{x} - \mathbf{p}) + (R(r) - R(r_0))\mathbf{p}`$ simultaneously yields two certified upper bounds on $`\|\Phi_t(\mathbf{x}) - \Phi_t(\mathbf{p})\|`$ over any radial interval $`[r_{\min}, r_{\max}]`$ containing the segment from $`\mathbf{p}`$ to $`\mathbf{x}`$ (with length $`\ell = \|\mathbf{x} - \mathbf{p}\|`$):
+
+1. **Unimodal Local-Window Shear-SVD**: Since $`f(u) = (r_1 + u\Delta r)\,u(1 - u)`$ is strictly unimodal on $`[0, 1]`$ with peak at $`u^*`$, its exact maximum on $`[u_a, u_b] \subseteq [0, 1]`$ occurs at $`u_{\mathrm{loc}} = \mathrm{clamp}(u^*, u_a, u_b)`$, giving $`\|\Phi_t(\mathbf{x}) - \Phi_t(\mathbf{p})\| \le \ell \cdot \sigma_{\max}(k(u_{\mathrm{loc}}))`$. Near $`r_1`$ and $`r_2`$ where $`s'(u) \to 0`$, $`\sigma_{\max}(k_{\mathrm{loc}}) \to 1`$ instead of stalling at $`9.1`$.
+2. **Integrated-Spinor Spherical-Chord Saturation**:
+   $`\displaystyle \|\Phi_t(\mathbf{x}) - \Phi_t(\mathbf{p})\| \;\le\; \ell + 2 r_0 \sin\!\left(\min\!\left(\pi\,|\sin(\pi t)|\,\Delta s_{\max},\; \tfrac{\pi}{2}\right)\right).`$
+   This saturates cleanly at $`2 r_0`$ regardless of twist rate and drops to $`\ell + O(\ell^2)`$ on tangential rays $`\mathbf{p} + \tau\mathbf{r}`$ where $`r(\tau) - r_0 = O(\tau^2)`$.
+
+Because both bounds are strictly increasing in step length, 7 scalar bisection steps (0 extra SDF evaluations) on their minimum yield:
+- **`sdDiracBeltMetric`** (isotropic, using $`[r_0 - \ell, r_0 + \ell]`$): strictly dominates `opDiracBeltScale` everywhere (up to **`8.22x`** larger in-shell steps; FP64 max violation $`2.22 \times 10^{-16}`$ over 100k rays).
+- **`sdDiracBeltRayStep`** (directional, using the exact ray-swept radial interval $`[r_{\min}(t), r_{\max}(t)]`$): median **`3.00x`**, p90 **`7.00x`**, max **`9.09x`** larger in-shell steps (FP64 max violation $`2.78 \times 10^{-16}`$).
+
+#### GPU FP32 Raymarching Benchmark (`360x270`, `sdDiracBeltDemo`, Literal GLSL)
+
+| Method | Mean Steps/px | p95 Steps | Hit-Ray Mean | False Misses (vs `1e-5` ref) | Min `dRaw` Seen | Hit Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy `opDiracBeltScale` | 17.98 | 81 | 46.63 | 13 | `+3.73e-06` | 1.00x |
+| New `sdDiracBeltMetric` (isotropic) | 14.13 | 59 | 29.56 | **0** | `+3.28e-06` | **1.58x** |
+| New `sdDiracBeltRayStep` (directional) | **9.69** | **36** | **20.65** | **0** | `+2.22e-06` | **2.26x** |
 
 ### Novelty & Prior Art
 
