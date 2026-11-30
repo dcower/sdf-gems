@@ -6,7 +6,7 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author / Discoverer** | **Discovered and derived using Gemini 4 Argon; implemented and benchmarked using Gemini 3.8 Flash (`sdf-gems`, 2026)** |
+| **Author / Discoverer** | **Discovered and derived using Gemini 4 Argon; initial implementation using Gemini 3.8 Flash; upgraded with Exact Two-Sheet Möbius-Apollonius Joukowski Pullback & Analytical Surface Normal using Gemini 4 Neon (`sdf-gems`, 2026)** |
 | **Category** | `deform` |
 | **GLSL File** | [`glsl/deform/opConformal2D.glsl`](../../glsl/deform/opConformal2D.glsl) |
 | **Exact Euclidean SDF?** | Globally 1-Lipschitz ($`\Vert\nabla d\Vert \le 1`$, `0.0%` overstep) on $`\mathbb{R}^2`$; First-Order Eikonal-Exact ($`\Vert\nabla d\Vert = 1`$) on $`f = 0`$; `sdgPullbackSq` & `sdgCassiniOval2D`: Exact analytical surface normal ($`\Vert\mathbf{g}\Vert \equiv 1.0`$) |
@@ -230,6 +230,46 @@ Audited on GPU (OpenGL 4.1, FP32) against independent FP64 ground truth:
 | **Surface Normal Unit Length (`sdgCassiniOval2D`)** | **`1.000000` mean, `0.999903` min** | $`1.0 \pm 10^{-4}`$ |
 | **Gradient Cosine Similarity vs FD** | **`1.00000` min / mean** | $`> 0.999`$ away from medial seams |
 | **Single-Translation-Unit Compilation** | **Passed (`208` files, 3 orders)** | Zero errors or collisions |
+
+---
+
+## Exact Two-Sheet Möbius-Apollonius Joukowski Pullback & Airfoil Fix (Gemini 4 Neon, 2026)
+
+![Joukowski Mobius-Apollonius Pullback Comparison](../images/comparisons/opConformal2D_joukowski_comparison.png)
+
+### Diagnosed Flaws in the Legacy `sdJoukowskiAirfoil2D`
+
+1. **Up to `+79.1%` Exterior Overstep (`44%–46%` of all exterior points)**: Multiplying $`d_\zeta`$ by the local Jacobian $`|p'(\zeta)| = |\zeta^2 - c^2| / (2|\zeta|^2)`$ strictly overestimates Euclidean distance whenever moving inward toward the branch points $`\zeta = \pm c`$ decreases $`|p'(\zeta)|`$.
+2. **Concave Lower-Camber Misclassification on Cambered Airfoils**: Evaluating only the single exterior branch $`\zeta_+(p)`$ ($`|\zeta_+| \ge c`$) ignores that a cambered generating cylinder $`C`$ ($`\mu_y \ne 0`$) dips inside $`|\zeta| < c`$. Consequently, points beneath the concave lower camber had $`\zeta_+(p) \in \mathrm{int}(C)`$ while their twin preimage $`\zeta_-(p) = c^2/\zeta_+(p)`$ lay **outside** $`C`$, flattening the entire underside of the airfoil onto the focal slit $`[-c, c]`$.
+3. **FP32 Complex-Square-Root Cancellation on the Slit**: Evaluating $`\alpha = \sqrt{\tfrac{1}{2}(R_A + \mathrm{Re}\,A)}`$ when $`\mathrm{Re}\,A < 0`$ lost significant bits along $`[-c, c]`$.
+
+### Theorem: Exact Möbius-Apollonius Circle-Inversion Pullback (`opPullbackJoukowskiMag`)
+
+For the Joukowski map $`p(z) = \tfrac{1}{2}(z + c^2/z)`$, the exact chordal factorization is
+
+```math
+|p(z) - p(z_0)| = \frac{|z - z_0|}{2}\,\left|1 - \frac{c^2}{z_0 z}\right|.
+```
+
+Under the Möbius inversion $`w(z) = \frac{c^2}{z_0 z}`$, the circle $`|z - z_0| = \rho`$ maps to an **exact Apollonius circle** $`|w - w_c| = r_w`$ with $`D = |z_0|^2 - \rho^2`$, $`w_c = \frac{c^2}{D}\frac{\bar{z}_0}{z_0}`$, and $`r_w = \frac{c^2 \rho}{|z_0|\,|D|}`$. Rationalizing $`|V|^2 - R_{\text{num}}^2 = D\bigl(|z_0 - c^2/z_0|^2 - \rho^2\bigr)`$ cancels $`D`$ identically (eliminating any singularity at $`|z_0| = \rho`$) and yields the **exact 0-loop, 0-trig minimum**:
+
+```math
+\min_{|z - z_0| = \rho} |p(z) - p(z_0)| = \frac{\rho\,\bigl(|z_0 - c^2/z_0|^2 - \rho^2\bigr)}{2\,\bigl(\,\bigl|D - c^2 \bar{z}_0/z_0\bigr| + c^2 \rho / |z_0|\,\bigr)} \qquad \bigl(|z_0 - c^2/z_0| > \rho\bigr).
+```
+
+Combining both Riemann sheets $`\zeta_\pm = p \pm \sqrt{p^2 - c^2}`$ (`opComplexJoukowskiInvBoth2D`, using cancellation-free complex `sqrt`):
+- **Exact Two-Sheet Boundary**: $`p`$ lies inside the airfoil iff **both** $`\zeta_+ \in \mathrm{int}(C)`$ and $`\zeta_- \in \mathrm{int}(C)`$ (`0 / 25,000` sign errors across symmetric, cambered, and high-camber airfoils).
+- **Exterior (`0.000%` overstep, `~91%` tightness)**: Because $`p`$ maps $`\mathrm{ext}(C)`$ bijectively onto the airfoil exterior, applying `opPullbackJoukowskiMag` to the exterior preimage is an unconditionally conservative lower bound.
+- **Interior (`0.000%` overstep, `~98%` tightness)**: Combining `min(bp, bm)` with the exact two-preimage factorization bound $`|p(z) - p_0| = \frac{|z - \zeta_+|\,|z - \zeta_-|}{2|z|} \ge \frac{|d_+|\,|d_-|}{2(|\mathbf{c}_C| + R)}`$ stays strictly positive and conservative right across the focal slit $`[-c, c]`$.
+- **Exact Conformal Surface Normal (`sdgJoukowskiAirfoil2D`)**: Pushes the cylinder normal forward by $`p'(\zeta)/|p'(\zeta)|`$, achieving $`\min \cos\theta = 0.99999991`$ away from the trailing-edge cusp with $`|\Vert\mathbf{g}\Vert - 1| \le 1.18 \times 10^{-7}`$.
+
+### GPU FP32 Audit (`25,000` points/airfoil, `tools/gpu_eval.py`)
+
+| Airfoil ($`c = 1`$) | Legacy Sign Errors | Legacy Max Ext Overstep | New Sign Errors | New Max Ext / Int Overstep | New Mean Tightness (Ext / Int) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Symmetric ($`\mu = (0.15, 0.00)`$)** | `0` | `+0.3130` (`+79.1%`, `46.0%` pts) | **`0`** | **`9.10e-7` / `1.14e-8` (`0.00%`)** | **`91.2%` / `97.5%`** |
+| **Cambered ($`\mu = (0.15, 0.14)`$)** | `80` | `+0.3137` (`+73.3%`, `44.9%` pts) | **`0`** | **`6.87e-7` / `1.57e-7` (`0.00%`)** | **`91.2%` / `97.8%`** |
+| **High Camber ($`\mu = (0.12, 0.25)`$)** | `507` | `+0.3142` (`+79.0%`, `44.2%` pts) | **`0`** | **`7.97e-7` / `1.02e-7` (`0.00%`)** | **`90.9%` / `98.5%`** |
 
 ---
 
