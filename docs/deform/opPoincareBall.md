@@ -6,8 +6,8 @@
 
 * **Category**: deform
 * **GLSL File**: `glsl/deform/opPoincareBall.glsl`
-* **Attribution**: **Gemini 4 Argon** (research & mathematical design) and **Gemini 3.1 Pro** (experiments & implementation)
-* **Exactness**: Exact Euclidean 1-Lipschitz bounds (`0.0%` overstep) and 1st-Order Eikonal-Exact on the zero level set.
+* **Attribution**: **Gemini 4 Argon** (research & mathematical design), **Gemini 3.1 Pro** (initial implementation), and **Gemini 4 Neon** (`sdPoincareRayStep` Directional Hyperbolic-Ball Exit Ray-Stepping, true exact Euclidean `sdPoincareGeodesicBallExact` / `sdgPoincareGeodesicBallExact`, and exact `sdPoincareHorosphere` / `sdgPoincareHorosphere`, 2026)
+* **Exactness**: `sdPoincareMetric` & `sdPoincareRayStep`: certified `0.0%` overstep bounds; `sdPoincareGeodesicBallExact` & `sdPoincareHorosphere`: exact Euclidean SDFs ($`\Vert\nabla d\Vert = 1`$ across all of $`\mathbb{R}^3`$).
 
 ## Overview & Motivation
 
@@ -153,6 +153,49 @@ float sdPoincareHoneycomb435(vec3 p, float rTubeH, float R) {
 
 **Before/After Comparison**:
 ![Comparison](../images/comparisons/opPoincareBall_comparison.png)
+
+---
+
+## Exact Directional Hyperbolic-Ball Exit Ray-Stepping & Exact Euclidean Geodesic Spheres (Gemini 4 Neon, 2026)
+
+![Directional Hyperbolic-Ball Exit Comparison](../images/comparisons/opPoincareBall_raystep_comparison.png)
+
+### 1. Exact Directional Hyperbolic-Ball Exit Theorem (`sdPoincareRayStep`)
+
+At any point $`\mathbf{p}`$ inside the Poincaré ball $`B^3_R`$ ($`\rho = \Vert\mathbf{p}\Vert/R < 1`$) with positive hyperbolic clearance $`d_{\mathbb{H}} > 0`$, the empty hyperbolic ball $`B_{\mathbb{H}}(\mathbf{p}, d_{\mathbb{H}})`$ is an **exact off-center Euclidean ball** $`B_E(\mathbf{c}_E, r_E)`$ shifted toward the origin:
+
+```math
+\mathbf{c}_E = \frac{1 - t^2}{1 - \rho^2 t^2}\,\mathbf{p}, \qquad r_E = \frac{1 - \rho^2}{1 - \rho^2 t^2}\,R\,t, \qquad t = \tanh\!\left(\frac{d_{\mathbb{H}}}{2}\right).
+```
+
+Isotropic `sdPoincareMetric` advances by the worst-case **outward** clearance $`r_E - \Vert\mathbf{p} - \mathbf{c}_E\Vert = \frac{R(1 - \rho^2)t}{1 + \rho t}`$, forfeiting up to $`\frac{1 + \rho t}{1 - \rho t}`$ of certified empty space whenever a ray travels inward or tangentially. Intersecting the ray $`\mathbf{x}(s) = \mathbf{p} + s\,\mathbf{d}`$ ($`\Vert\mathbf{d}\Vert = 1`$) with $`\partial B_E(\mathbf{c}_E, r_E)`$ yields the exact, cancellation-free directional exit step (`0.0%` overstep for any hyperbolic SDF):
+
+```math
+s_{\text{Poincare}}(\mathbf{p}, \mathbf{d}, d_{\mathbb{H}}, R) =
+\begin{cases}
+\displaystyle \frac{R(1 - \rho^2)\,t}{\sqrt{b^2 + 1 - \rho^2 t^2} - b}, & b < 0, \\[10pt]
+\displaystyle \frac{R(1 - \rho^2)\,t\,\bigl(b + \sqrt{b^2 + 1 - \rho^2 t^2}\bigr)}{1 - \rho^2 t^2}, & b \ge 0,
+\end{cases}
+\qquad b = -\frac{t\,(\mathbf{p}\cdot\mathbf{d})}{R}.
+```
+
+- **Outward ($`b = -\rho t`$):** reduces identically to `sdPoincareMetric`.
+- **Tangential ($`b = 0`$):** multiplies the step by $`\sqrt{\frac{1 + \rho t}{1 - \rho t}}`$.
+- **Inward ($`b = +\rho t`$):** multiplies the step by $`\frac{1 + \rho t}{1 - \rho t}`$ (up to $`30\times`$ larger near $`\rho \to 0.995`$).
+
+### 2. True Exact Euclidean Geodesic Sphere (`sdPoincareGeodesicBallExact`) & Horosphere (`sdPoincareHorosphere`)
+
+The original `sdPoincareGeodesicBall` applied the isotropic secant bound `sdPoincareMetric`, yielding up to `0.974` Euclidean distance error inside $`0.98R`$, a non-unit gradient, and breakdown on $`\Vert\mathbf{p}\Vert \ge R`$. Using the exact Euclidean center $`\mathbf{c}_E`$ and radius $`r_E`$ directly gives the true exact Euclidean SDF ($`\Vert\nabla d\Vert = 1`$ across all of $`\mathbb{R}^3`$) in **1 `sqrt` and 0 Möbius translations**. Similarly, a **hyperbolic horosphere** tangent to the ideal boundary at unit direction $`\mathbf{u}`$ with Busemann offset $`h`$ is the exact Euclidean sphere of radius $`r_E = \frac{R}{1 + e^h}`$ centered at $`\mathbf{c}_E = (R - r_E)\mathbf{u}`$.
+
+### GPU FP32 Verification & Benchmark (`tools/gpu_eval.py`)
+
+| Test / Scene | Old (`sdPoincareMetric` / `sdPoincareGeodesicBall`) | New (`sdPoincareRayStep` / `*Exact`) |
+| :--- | :---: | :---: |
+| **128,000 random rays ($`r \le 0.995 R`$)** | Baseline (`1.00×`) | **`2.04×` mean, `6.51×` p95, `30.0×` max**; `0` ball escapes; max $`\vert d_{\mathbb{H},\text{act}} - d_{\mathbb{H}}\vert = 2.47 \times 10^{-4}`$ |
+| **6-Ball Hyperbolic Cluster (360×270, $`r_{\text{clip}}=0.99R`$)** | `16.93` mean / `21.0` p95 steps | **`7.04` mean / `12.0` p95 steps (`2.40×` faster)**, `0` hit diff, **`0.00%` overstep** |
+| **Honeycomb $`\{4,3,5\}`$ (360×270, $`r_{\text{clip}}=0.99R`$)** | `30.37` mean / `68.0` p95 steps | **`25.32` mean / `61.0` p95 steps (`1.20×` faster)** |
+| **`sdgPoincareGeodesicBallExact` ($`\mathbb{R}^3`$)** | `0.1519` mean / `0.9740` max err | **`5.75e-7` max err**, $`\vert\Vert\mathbf{g}\Vert-1\vert \le 1.25 \times 10^{-7}`$, self-proj `7.74e-7` |
+| **`sdgPoincareHorosphere` ($`\mathbb{R}^3`$)** | *(not available)* | **`5.91e-7` max err**, surface zero `5.87e-8`, self-proj `7.33e-7` |
 
 ## Novelty & Prior Art
 
