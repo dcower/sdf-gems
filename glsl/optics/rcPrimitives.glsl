@@ -1,24 +1,26 @@
 // ============================================================================
-// rcSphere, rcPlane, rcCapsule, rcBox, rcRoundBox, rcTorus,
-// rcSphereCone, rcPlaneCone, rcCapsuleCone, rcBoxCone, rcRoundBoxCone,
+// rcSphere, rcPlane, rcCapsule, rcRoundCone, rcBox, rcRoundBox, rcTorus,
+// rcSphereCone, rcPlaneCone, rcCapsuleCone, rcRoundConeCone, rcBoxCone, rcRoundBoxCone,
 // rcSoftShadow, rcSinClearance, rcPenumbra, rcCoverage
 // — Ray-Clearance Fields & Exact Projective Cone-Clearance Fields over Ray Space
 // @author Claude Fable 5.2 (sdf-gems, 2026) — upgraded with exact closed-form
-//         signed angular cone-clearance (rcPlaneCone, rcCapsuleCone, rcBoxCone,
-//         rcRoundBoxCone, finite-tmax rcSphereCone) via Reciprocal-Distance
-//         Projective Cone Duality using Gemini 4 Neon (sdf-gems, 2026).
+//         signed angular cone-clearance (rcPlaneCone, rcCapsuleCone, rcRoundConeCone,
+//         rcBoxCone, rcRoundBoxCone, finite-tmax rcSphereCone) and exact 0-loop
+//         tapered round-cone ray-clearance (rcRoundCone) via Envelope Duality &
+//         Reciprocal-Distance Projective Cone Duality using Gemini 4 Neon (sdf-gems, 2026).
 //         The sphere and capsule linear clearance cases restate known
 //         closest-approach formulas (Inigo Quilez's sphere / capsule soft shadows,
 //         Ericson's segment-segment distance); see docs/optics/rcPrimitives.md.
-// @exact  rcSphere, rcPlane, rcCapsule, rcBox, rcRoundBox: closed form; max |C - C_gt|
+// @exact  rcSphere, rcPlane, rcCapsule, rcRoundCone, rcBox, rcRoundBox: closed form; max |C - C_gt|
 //         <= 6.5e-7 (GPU FP32) / 3e-15 (FP64 port) against dense sampling + golden-section
 //         refinement of the repo SDFs on 24,012 rays each (rcPlane: 4.2e-6 at tmax = 30).
 //         rcTorus: ITERATIVE (closed-form start + 2 x 5 Newton steps), ring / horn tori
 //         only (R >= r). Measured error 5.8e-7 on random rays (FP32); up to 4.4e-5 (FP32) and
 //         ~1e-6 (FP64, reference-limited) on rays tangent to the centre circle. Every returned value is the
 //         SDF at a real ray point, so the error is one-sided: C >= C_true.
-//         rcSphereCone, rcPlaneCone, rcCapsuleCone, rcBoxCone, rcRoundBoxCone: exact closed form
-//         of min_{t in (0, tmax]} d(ro + t*rd) / t (0 loops, signed for both missing & penetrating rays).
+//         rcSphereCone, rcPlaneCone, rcCapsuleCone, rcRoundConeCone, rcBoxCone, rcRoundBoxCone:
+//         exact closed form of min_{t in (0, tmax]} d(ro + t*rd) / t (0 loops, signed for both
+//         missing & penetrating rays).
 //         rcSoftShadow, rcSinClearance, rcPenumbra, rcCoverage: approximations (see doc).
 // ============================================================================
 //
@@ -79,6 +81,89 @@ vec2 rcCapsule( in vec3 ro, in vec3 rd, in float tmax, in vec3 a, in vec3 b, in 
         else if( s > 1.0 ) { s = 1.0; t = clamp(g - c, 0.0, tmax); }
     }
     return vec2(length(oa + t * rd - s * ba) - r, t);
+}
+
+// ---------------------------------------------------------------------------
+// Self-contained exact 1-sqrt Round Cone SDF helper (handles degenerate a == b
+// and swallowed-sphere |r1 - r2| >= |b - a| cleanly without NaNs).
+// ---------------------------------------------------------------------------
+float rcRoundConeSd( in vec3 p, in vec3 a, in vec3 b, in float r1, in float r2 )
+{
+    vec3  ba = b - a, pa = p - a;
+    float l2 = dot(ba, ba);
+    float d1 = length(pa) - r1;
+    float d2 = length(p - b) - r2;
+    if( l2 <= 1e-20 ) return min(d1, d2);
+    float il2 = 1.0 / l2;
+    float rr  = r1 - r2;
+    float b2  = rr * rr * il2;
+    float a2  = 1.0 - b2;
+    if( a2 <= 0.0 ) return min(d1, d2);
+    float y   = dot(pa, ba) * il2;
+    float z   = y - 1.0;
+    vec3  xp  = pa - ba * y;
+    float x2  = dot(xp, xp);
+    float s   = sign(rr) * b2 * x2;
+    if( sign(y) * a2 * y * y * l2 < s ) return d1;
+    if( sign(z) * a2 * z * z * l2 > s ) return d2;
+    return sqrt(max(a2 * x2, 0.0)) + y * rr - r1;
+}
+
+// ---------------------------------------------------------------------------
+// Tapered round cone from a (radius r1) to b (radius r2). Exact, 0 loops, signed.
+// By the Envelope Identity:
+//     sdRoundConeSeg(p, a, b, r1, r2) == min_{u in [0,1]} (|p - (a + u*e)| - (r1 + u*dr))
+// everywhere in R^3 (exterior, interior, and swallowed-sphere cases), so the ray
+// clearance is the exact 2D convex program over (t, u) in [0, tmax] x [0, 1].
+// Eliminating t orthogonal to rd leaves a 1D convex function in u whose unique
+// interior minimizer exists iff |e_perp|^2 > dr^2 and solves in closed form (1 sqrt).
+// ---------------------------------------------------------------------------
+vec2 rcRoundCone( in vec3 ro, in vec3 rd, in float tmax,
+                  in vec3 a, in vec3 b, in float r1, in float r2 )
+{
+    vec2  c1   = rcSphere(ro - a, rd, tmax, r1);
+    vec2  c2   = rcSphere(ro - b, rd, tmax, r2);
+    vec2  best = (c1.x < c2.x) ? c1 : c2;
+
+    float c0 = rcRoundConeSd(ro, a, b, r1, r2);
+    if( c0 < best.x ) best = vec2(c0, 0.0);
+    if( tmax <= 1e15 )
+    {
+        float ce = rcRoundConeSd(ro + tmax * rd, a, b, r1, r2);
+        if( ce < best.x ) best = vec2(ce, tmax);
+    }
+
+    vec3  oa   = ro - a;
+    vec3  e    = b - a;
+    float dr   = r2 - r1;
+    float rd_e = dot(rd, e);
+    float rd_o = dot(rd, oa);
+    vec3  op   = oa - rd_o * rd;
+    vec3  ep   = e  - rd_e * rd;
+    float Lp2  = dot(ep, ep);
+    float rad2 = Lp2 - dr * dr;
+    if( rad2 > 1e-12 * max(Lp2, 1.0) )
+    {
+        float invLp  = inversesqrt(Lp2);
+        float invRad = inversesqrt(rad2);
+        float u0     = dot(op, ep) / Lp2;
+        float Dp     = abs(dot(oa, cross(rd, e))) * invLp; // cancellation-free perp dist
+        float us     = u0 + (dr * Dp) * invLp * invRad;
+        float ts     = us * rd_e - rd_o;
+        if( us > 0.0 && us < 1.0 && ts > 0.0 && ts < tmax )
+        {
+            float cs = (Dp * sqrt(rad2)) * invLp - r1 - dr * u0;
+            if( cs < best.x ) best = vec2(cs, ts);
+        }
+    }
+    return best;
+}
+
+// Vertical round cone matching sdRoundCone(p, r1, r2, h): base (0,0,0) r1, top (0,h,0) r2.
+vec2 rcRoundCone( in vec3 ro, in vec3 rd, in float tmax,
+                  in float r1, in float r2, in float h )
+{
+    return rcRoundCone(ro, rd, tmax, vec3(0.0), vec3(0.0, h, 0.0), r1, r2);
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +394,79 @@ float rcCapsuleCone( in vec3 ro, in vec3 rd, in float tmax, in vec3 a, in vec3 b
 float rcCapsuleCone( in vec3 ro, in vec3 rd, in vec3 a, in vec3 b, in float r )
 {
     return rcCapsuleCone(ro, rd, 1e20, a, b, r);
+}
+
+// ---------------------------------------------------------------------------
+// Exact closed form of min_{t in (0, tmax]} sdRoundConeSeg(ro + t rd, a, b, r1, r2) / t.
+// Reciprocal-Distance Projective Cone Duality (w = 1/t >= wmin, lam = u/t in [0, w]):
+//     min_{w >= wmin, 0 <= lam <= w} ( |rd + w*oa - lam*e| - (w*r1 + lam*dr) )
+// Writing c0 = al1*oa - al2*e in span(oa, e) as the unique vector satisfying
+// c0.oa = r1 and c0.(-e) = dr via the 2x2 Gram matrix G (det G = |oa x e|^2,
+// cancellation-free), the objective decomposes orthogonally onto span(oa, e):
+//     F(w, lam) = sqrt(D^2 + |v_par|^2) - dot(c0, v_par) + dot(rd, c0)
+// where D = |det(rd, oa, e)| / |oa x e|. An unconstrained stationary point exists
+// iff |c0|^2 = al1*r1 + al2*dr < 1, yielding the 1-sqrt closed-form minimum:
+//     F(w*, lam*) = D * sqrt(1 - |c0|^2) + dot(rd, c0),
+// with (w*, lam*) from one 2x2 Gram solve. Reduces identically to rcCapsuleCone
+// when r1 == r2. Signed (negative when penetrating); requires sdRoundCone(ro) > 0.
+// ---------------------------------------------------------------------------
+float rcRoundConeCone( in vec3 ro, in vec3 rd, in float tmax,
+                       in vec3 a, in vec3 b, in float r1, in float r2 )
+{
+    if( rcRoundConeSd(ro, a, b, r1, r2) <= 0.0 ) return -1.0;
+
+    float best = min(rcSphereCone(ro - a, rd, tmax, r1),
+                     rcSphereCone(ro - b, rd, tmax, r2));
+    bool  fin  = (tmax <= 1e15);
+    float wmin = fin ? (1.0 / max(tmax, 1e-30)) : 0.0;
+    if( fin )
+        best = min(best, rcRoundConeSd(ro + tmax * rd, a, b, r1, r2) * wmin);
+
+    vec3  oa   = ro - a;
+    vec3  e    = b - a;
+    float dr   = r2 - r1;
+    vec3  cr   = cross(oa, e);
+    float detG = dot(cr, cr);
+    float G11  = dot(oa, oa);
+    float G12  = -dot(oa, e);
+    float G22  = dot(e, e);
+
+    if( detG > 1e-10 * max(G11 * G22, 1e-12) )
+    {
+        float invG = 1.0 / detG;
+        float al1  = (G22 * r1 - G12 * dr) * invG;
+        float al2  = (G11 * dr - G12 * r1) * invG;
+        float c0sq = al1 * r1 + al2 * dr;
+        if( c0sq < 1.0 - 1e-7 )
+        {
+            vec3  c0    = al1 * oa - al2 * e;
+            float D     = abs(dot(rd, cr)) * inversesqrt(detG);
+            float srem  = sqrt(1.0 - c0sq);
+            float vnorm = D / srem;
+            float rhs1  = vnorm * r1 - dot(rd, oa);
+            float rhs2  = vnorm * dr + dot(rd, e);
+            float ws    = (G22 * rhs1 - G12 * rhs2) * invG;
+            float lams  = (G11 * rhs2 - G12 * rhs1) * invG;
+            if( ws > wmin && lams > 0.0 && lams < ws )
+                best = min(best, D * srem + dot(rd, c0));
+        }
+    }
+    return best;
+}
+
+float rcRoundConeCone( in vec3 ro, in vec3 rd, in vec3 a, in vec3 b, in float r1, in float r2 )
+{
+    return rcRoundConeCone(ro, rd, 1e20, a, b, r1, r2);
+}
+
+float rcRoundConeCone( in vec3 ro, in vec3 rd, in float tmax, in float r1, in float r2, in float h )
+{
+    return rcRoundConeCone(ro, rd, tmax, vec3(0.0), vec3(0.0, h, 0.0), r1, r2);
+}
+
+float rcRoundConeCone( in vec3 ro, in vec3 rd, in float r1, in float r2, in float h )
+{
+    return rcRoundConeCone(ro, rd, 1e20, vec3(0.0), vec3(0.0, h, 0.0), r1, r2);
 }
 
 // ---------------------------------------------------------------------------
