@@ -1,16 +1,20 @@
 // ============================================================================
-// opBend, opBendArchExact, sdBendArchMetric, sdgBendArchExactFinalize,
-// sdgBendArchFinalize & sdgCheapBendFinalize
-// — Exact Circular Arch Bend, Certified Polar-Exponential Arch Metric & Jacobian Eikonal Normalization
-// @author Inigo Quilez (opCheapBend) — upgraded with opBendArch & Jacobian Eikonal Normalization
-//         using Gemini 4 Argon; upgraded with U-turn-exact opBendArchExact & Certified
-//         Polar-Exponential Arch Metric (sdBendArchMetric, sdgBendArchExactFinalize) using
-//         Gemini 4 Neon (sdf-gems, 2026)
+// opBend, opBendArchExact, sdBendArchMetric, sdBendArchRayStep,
+// sdCheapBendMetric, sdCheapBendRayStep,
+// sdgBendArchExactFinalize, sdgBendArchFinalize & sdgCheapBendFinalize
+// — Exact Circular Arch Bend, Certified Polar-Exponential Arch Metric,
+//   Certified Global Anchor-Chord opCheapBend Metric & Exact Directional Ray-Stepping
+// @author Inigo Quilez (opCheapBend) — upgraded with opBendArch & Jacobian Eikonal
+//         Normalization using Gemini 4 Argon; upgraded with U-turn-exact
+//         opBendArchExact, Certified Polar-Exponential Arch Metric (sdBendArchMetric),
+//         Certified Global Anchor-Chord opCheapBend Metric & Ray-Stepper
+//         (sdCheapBendMetric, sdCheapBendRayStep), and Exact Directional Arch-Bend
+//         Ray-Stepping (sdBendArchRayStep) using Gemini 4 Neon (sdf-gems, 2026)
 // @source https://iquilezles.org/articles/distfunctions/
-// @exact  sdBendArchMetric: Certified conservative lower bound (|d_bound| <= |d_true|,
-//         0.00% raymarching overstep across all alpha in (0, pi] including 180-deg U-turns;
-//         exact 1:1 unscaled steps everywhere outside the inner bend sector);
-//         sdgBendArchExactFinalize: exact analytical unit 3D surface normal (`||g|| = 1`).
+// @exact  sdCheapBendMetric, sdCheapBendRayStep, sdBendArchMetric & sdBendArchRayStep:
+//         Certified conservative lower bounds (0.00% overstep across all k and all
+//         alpha in (0, pi] including 180-deg U-turns); sdgBendArchExactFinalize:
+//         exact analytical unit 3D surface normal (`||g|| = 1`).
 // ============================================================================
 
 #ifndef SDF_GEMS_OP_BEND_GLSL
@@ -178,6 +182,143 @@ vec4 sdgBendArchExactFinalize( in vec3 p, in float R, in vec2 cs, in float rIn, 
         res.x = max(res.x, max(R - rIn, 0.0) - rho);
     }
     return res;
+}
+
+// 7. Certified Global Anchor-Chord Metric for IQ's opCheapBend (0.00% Overstep, rMax-Free):
+//    By the Global Anchor-Rotation-Chord Identity for Phi(x) = (R(k*x.x)*x.xy, x.z):
+//      Phi_xy(x) - Phi_xy(p) = R(k*x.x)*(x.xy - p.xy) + (R(k*x.x) - R(k*p.x))*p.xy,
+//    giving ||Phi(x) - Phi(p)|| <= L + min(2*r0, |k|*r0*L) with r0 = ||p.xy|| anchored at p.
+//    Inverting this exact piecewise-linear envelope yields the 1-line certified lower bound:
+//      |d_bound| = max(|dq| / (1 + |k|*r0), |dq| - 2*r0),
+//    exact (1:1) at r0 = 0 and chord-saturated for |dq| > 2*r0 + 2/|k| even as |k| -> inf.
+//    Usage: vec3 q = opCheapBend(p, k); float d = sdCheapBendMetric(p, k, sdPrimitive(q));
+float sdCheapBendMetric( in vec3 p, in float k, in float dq )
+{
+    float r0 = length(p.xy);
+    float ad = abs(dq);
+    float L  = max(ad / (1.0 + abs(k) * r0), ad - 2.0 * r0);
+    return ((dq < 0.0) ? -1.0 : 1.0) * L;
+}
+
+// 8. Exact Directional Ray-Stepper for IQ's opCheapBend (0.00% Overstep, rMax-Free):
+//    Along unit ray x(t) = p + t*rd, ||q'(t)||^2 = S0^2 + 2*B*t + A^2*t^2 is globally convex
+//    (w = k*rd.x, v0 = rd.xy + w*(p.y, -p.x), B = w^2*dot(p.xy, rd.xy), A = |w|*||rd.xy||).
+//    Combines the 0-trig convex-speed trapezoid H(t) = 0.5*t*(S0 + g(t)) <= dq,
+//    k-independent chord saturation, and sdCheapBendMetric. Exact 1:1 on vertical/z rays
+//    (rd.x == 0) and super-Euclidean (t > dq) on counter-rotating rays!
+float sdCheapBendRayStep( in vec3 p, in vec3 rd, in float k, in float dq )
+{
+    float dIso = sdCheapBendMetric(p, k, dq);
+    if( dq <= 0.0 ) return dIso;
+
+    float w    = k * rd.x;
+    vec2  v0   = rd.xy + w * vec2(p.y, -p.x);
+    float S02  = rd.z * rd.z + dot(v0, v0);
+    float S0   = sqrt(max(S02, 0.0));
+    float rxy2 = dot(rd.xy, rd.xy);
+    float rxy  = sqrt(max(rxy2, 0.0));
+    float A    = abs(w) * rxy;
+    float A2   = A * A;
+    float B    = (w * w) * dot(p.xy, rd.xy);
+
+    float t0  = (2.0 * dq) / max(S0 + sqrt(max(S02 + 2.0 * A * dq, 0.0)), 1e-30);
+    float tLo = t0;
+    float t   = t0;
+    for( int i = 0; i < 3; i++ )
+    {
+        float g  = sqrt(max(S02 + t * (2.0 * B + A2 * t), 0.0));
+        float H  = 0.5 * t * (S0 + g);
+        if( H <= dq ) tLo = max(tLo, t);
+        float dH = 0.5 * (S0 + g + t * (B + A2 * t) / max(g, 1e-30));
+        t = max(t + (dq - H) / max(dH, 1e-30), tLo);
+    }
+    float gEnd = sqrt(max(S02 + t * (2.0 * B + A2 * t), 0.0));
+    if( 0.5 * t * (S0 + gEnd) > dq ) t = tLo;
+
+    float r0     = length(p.xy);
+    float tChord = 0.0;
+    if( dq > 2.0 * r0 )
+    {
+        float disc = dq * dq - 4.0 * r0 * r0 * rd.z * rd.z;
+        tChord = max(sqrt(max(disc, 0.0)) - 2.0 * r0 * rxy, 0.0);
+    }
+    return max(max(t, tChord), dIso);
+}
+
+// 9. Exact Directional Circular Arch Bend Ray-Stepper (sdBendArchRayStep, 0.00% Overstep):
+//    Valid for any x-symmetric 1-Lipschitz unbent SDF under opBendArchExact(p, R, alpha, cs).
+//    Along unit ray x(t) = p + t*rd, ||q'(t)||^2 <= 1 + H_ang^2 * max(R^2 - rho(t)^2, 0) / rho(t)^4
+//    with constant angular momentum H_ang = |p.x*rd.y - (R + p.y)*rd.x|.
+//    Outside the inner arch cylinder rho < R (or on radial / z-axis rays H_ang == 0), takes
+//    exact 1:1 unscaled steps t = dq; inside rho < R combines exact outward speed bound with
+//    the exact angular-integral bound tau + R * atan2(H_ang * tau, rho1^2 + dot1 * tau) <= d_rem.
+float sdBendArchRayStep( in vec3 p, in vec3 rd, in float dq, in float R, in vec2 cs )
+{
+    float dIso = sdBendArchMetric(p, dq, R, cs);
+    if( dq <= 0.0 ) return dIso;
+
+    vec2  w0    = vec2(p.x, R + p.y);
+    float rxy2  = dot(rd.xy, rd.xy);
+    float Hang  = abs(w0.x * rd.y - w0.y * rd.x);
+    float rho02 = dot(w0, w0);
+    float dot0  = dot(w0, rd.xy);
+
+    float cc   = rho02 - R * R;
+    float disc = dot0 * dot0 - rxy2 * cc;
+    float tIn;
+    if( cc <= 0.0 )
+        tIn = 0.0;
+    else if( dot0 >= 0.0 || disc <= 0.0 || rxy2 <= 1e-24 )
+        return max(dq, dIso); // Never enters rho < R => exact 1:1 step!
+    else
+        tIn = cc / max(-dot0 + sqrt(max(disc, 0.0)), 1e-30);
+
+    if( dq <= tIn ) return max(dq, dIso);
+    if( Hang <= 1e-12 ) return max(dq, dIso); // Radial or z-axis ray => exact 1:1 step!
+
+    float dRem  = dq - tIn;
+    vec2  w1    = w0 + tIn * rd.xy;
+    float rho12 = dot(w1, w1);
+    float dot1  = dot(w1, rd.xy);
+
+    // Outward-ray constant speed bound (rho(u) >= rho1 for all u >= 0 when dot1 >= 0)
+    float tauOut = 0.0;
+    if( dot1 >= 0.0 )
+    {
+        float sig = sqrt(1.0 + (Hang * Hang) * max(R * R - rho12, 0.0) / max(rho12 * rho12, 1e-30));
+        tauOut = dRem / sig;
+    }
+
+    // Exact angular-integral bound: tau + R * atan(Hang * tau, rho12 + dot1 * tau) <= dRem
+    float tauLo = max(dRem - 3.14159265 * R, 0.0);
+    float tauHi = dRem;
+    float tau   = clamp(dRem / (1.0 + R * Hang / max(rho12, 1e-20)), tauLo, tauHi);
+    for( int i = 0; i < 4; i++ )
+    {
+        float F = tau + R * atan(Hang * tau, rho12 + dot1 * tau);
+        if( F <= dRem ) tauLo = max(tauLo, tau);
+        else            tauHi = min(tauHi, tau);
+        float rhoT2 = max(rho12 + tau * (2.0 * dot1 + rxy2 * tau), 1e-24);
+        float dF    = 1.0 + R * Hang / rhoT2;
+        float tn    = tau + (dRem - F) / dF;
+        tau = (tn > tauLo && tn < tauHi) ? tn : (0.5 * (tauLo + tauHi));
+    }
+    float FEnd = tau + R * atan(Hang * tau, rho12 + dot1 * tau);
+    float tauAng = (FEnd <= dRem) ? tau : tauLo;
+
+    return max(tIn + max(tauOut, tauAng), dIso);
+}
+
+// Bounded-Thickness Overload: adds hollow-cylinder clearance rho < R - rIn when q.y >= -rIn
+float sdBendArchRayStep( in vec3 p, in vec3 rd, in float dq, in float R, in vec2 cs, in float rIn )
+{
+    float d = sdBendArchRayStep(p, rd, dq, R, cs);
+    if( dq > 0.0 )
+    {
+        float rho = length(vec2(abs(p.x), R + p.y));
+        d = max(d, max(R - rIn, 0.0) - rho);
+    }
+    return d;
 }
 
 #endif // SDF_GEMS_OP_BEND_GLSL

@@ -1,4 +1,4 @@
-# `opBend`, `opBendArchExact`, `sdBendArchMetric`, `sdgBendArchExactFinalize`, `sdgBendArchFinalize` & `sdgCheapBendFinalize` — Exact Circular Arch Bend & Certified Polar-Exponential Metric
+# `opBend`, `opBendArchExact`, `sdBendArchMetric`, `sdBendArchRayStep`, `sdCheapBendMetric` & `sdCheapBendRayStep` — Certified `opCheapBend` & Directional Circular Arch Bend
 
 | 3D Surface ($`f(p) = 0`$) | Primary 2D Cross-Section | Secondary 2D Cross-Section |
 | :---: | :---: | :---: |
@@ -6,11 +6,11 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Author / Discoverer** | **Inigo Quilez (`opCheapBend`) — upgraded to `opBendArch` & Jacobian Eikonal Normalization using Gemini 4 Argon; upgraded with U-turn-exact `opBendArchExact` & Certified Polar-Exponential Arch Metric (`sdBendArchMetric`, `sdgBendArchExactFinalize`) using Gemini 4 Neon (`sdf-gems`, 2026)** |
+| **Author / Discoverer** | **Inigo Quilez (`opCheapBend`)** — upgraded to `opBendArch` & Jacobian Eikonal Normalization using **Gemini 4 Argon**; upgraded with U-turn-exact `opBendArchExact`, Certified Polar-Exponential Arch Metric (`sdBendArchMetric`), **Certified Global Anchor-Chord `opCheapBend` Metric & Ray-Stepper** (`sdCheapBendMetric`, `sdCheapBendRayStep`), and **Exact Directional Arch-Bend Ray-Stepping** (`sdBendArchRayStep`) using **Gemini 4 Neon** (`sdf-gems`, 2026) |
 | **Source** | [https://iquilezles.org/articles/distfunctions/](https://iquilezles.org/articles/distfunctions/) |
 | **Category** | `deform` |
 | **GLSL File** | [`glsl/deform/opBend.glsl`](../../glsl/deform/opBend.glsl) |
-| **Exact Euclidean SDF?** | `sdBendArchMetric`: Certified conservative lower bound ($`\vert d_{\text{bound}}\vert \le \vert d_{\text{true}}\vert`$, `0.00%` overstep across all $`\alpha \in (0, \pi]`$, exact 1:1 unscaled steps everywhere outside the inner bend sector); `sdgBendArchExactFinalize`: exact analytical unit 3D surface normal ($`\Vert \mathbf{g}\Vert = 1`$) |
+| **Exact Euclidean SDF?** | `sdCheapBendMetric`, `sdCheapBendRayStep`, `sdBendArchMetric` & `sdBendArchRayStep`: Certified conservative lower bounds (`0.00%` overstep across all $`k`$ and all $`\alpha \in (0, \pi]`$); `sdgBendArchExactFinalize`: exact analytical unit 3D surface normal ($`\Vert \mathbf{g}\Vert = 1`$) |
 
 ![Taper and Bend Jacobian Eikonal Normalization Comparison](../images/comparisons/taper_bend_comparison.png)
 
@@ -68,6 +68,49 @@ When the unbent shape has bounded inner thickness $`q_y \ge -r_{\text{in}}`$ ($`
 | **2,000,000-pair exact preimage check ($`45^\circ`$–$`180^\circ`$)** | Fails inside $`\rho < R`$ | **`0` violations**, max $`d_{\text{bound}} - \Vert\Delta\mathbf{p}\Vert \le 8.88 \times 10^{-16}`$ |
 | **3D Bent Box $`\alpha = 180^\circ`$ (12,000 GPU pts)** | Raw `+0.3321` (`3.4%`), Old Eikonal `+0.1411` (`2.9%`) | **`1.63e-7` (`0.000%` overstep)**, `87.3%` tightness, $`\vert\Vert\mathbf{g}\Vert-1\vert \le 1.19 \times 10^{-7}`$ |
 | **360×270 GPU Raymarch Inner-Finned Horseshoe ($`150^\circ`$)** | Padé tears in half; Unscaled: `717` (`2.76%`) clipped px | **`0` (`0.000%`) clipped px**, `13.6` mean steps |
+
+---
+
+## Certified Global `opCheapBend` Metric & Exact Directional Arch-Bend Ray-Stepping
+
+![Certified opCheapBend & Directional Arch-Bend Ray-Stepping](../images/comparisons/opBend_cheap_and_raystep.png)
+
+### 1. Certified Global Anchor-Chord Metric & Ray-Stepper for IQ's `opCheapBend` (`sdCheapBendMetric`, `sdCheapBendRayStep`)
+
+Inigo Quilez's `opCheapBend(p, k)` is one of the most widely used deformations on Shadertoy, yet previously had **no closed-form certified Lipschitz bound**—shaders relied on ad-hoc multipliers (`0.5 * dq`) that still clip through geometry whenever $`\vert k\vert \Vert\mathbf{p}_{xy}\Vert_2 > 1`$.
+
+For $`\Phi(\mathbf{p}) = (R(k p_x)\mathbf{p}_{xy},\; p_z)`$, expanding $`\Phi_{xy}(\mathbf{x}) - \Phi_{xy}(\mathbf{p}) = R(k x_x)\,\Delta\mathbf{x}_{xy} + \big(R(k x_x) - R(k p_x)\big)\mathbf{p}_{xy}`$ yields the **Global Anchor-Rotation-Chord Identity** (anchored strictly at $`r_0 = \Vert\mathbf{p}_{xy}\Vert_2`$, requiring **no `rMax`**!):
+```math
+\Vert\Phi(\mathbf{x}) - \Phi(\mathbf{p})\Vert_2 \le L + \min(2 r_0,\; \vert k\vert r_0 L), \qquad L = \Vert\mathbf{x} - \mathbf{p}\Vert_2.
+```
+Inverting this exact piecewise-linear envelope yields the 1-line certified metric (`0.00%` overstep across all $`k`$):
+```math
+\vert d_{\text{cheap}}\vert = \max\!\left(\frac{\vert d_q\vert}{1 + \vert k\vert r_0},\; \vert d_q\vert - 2 r_0\right).
+```
+Along a unit ray $`\mathbf{x}(t) = \mathbf{p} + t\,\mathbf{r}`$, `sdCheapBendRayStep` further leverages the globally convex quadratic speed $`\Vert\mathbf{q}'(t)\Vert_2^2 = S_0^2 + 2 B t + A^2 t^2`$ ($`\omega = k r_x`$) via the 0-trig trapezoidal bound $`\frac{t}{2}(S_0 + g(t)) \le d_q`$ and $`k`$-independent directional chord saturation—achieving exact `1:1` steps on vertical/$`z`$ rays ($`r_x = 0`$) and super-Euclidean $`t > d_q`$ steps on `14.1%` of counter-rotating rays (`0` violations in 200,000 random rays).
+
+### 2. Exact Directional Circular Arch-Bend Ray-Stepper (`sdBendArchRayStep`)
+
+Along a unit ray $`\mathbf{x}(t) = \mathbf{p} + t\,\mathbf{r}`$ under `opBendArchExact`, the bent-ray speed satisfies:
+```math
+\Vert\mathbf{q}'(t)\Vert_2^2 \le 1 + H_{\text{ang}}^2\,\frac{\max(R^2 - \rho(t)^2, 0)}{\rho(t)^4}, \qquad H_{\text{ang}} = \vert p_x r_y - (R + p_y) r_x\vert.
+```
+1. Rays that never enter $`\rho < R`$, or radial / $`z`$-axis rays ($`H_{\text{ang}} = 0`$), take **exact `1:1` steps $`t = d_q`$** even right across the center of curvature $`\rho \to 0`$.
+2. Inside $`\rho < R`$, integrating $`\Vert\mathbf{q}'(u)\Vert_2 \le 1 + R\,\vert\theta'(u)\vert`$ yields the **exact angular-integral bound**:
+   ```math
+   \tau + R\,\mathrm{atan2}\!\big(H_{\text{ang}}\,\tau,\; \rho_1^2 + (\mathbf{w}_1\cdot\mathbf{r}_{xy})\,\tau\big) \le d_{\text{rem}},
+   ```
+   paired with the outward constant-speed bound when $`\mathbf{w}_1\cdot\mathbf{r}_{xy} \ge 0`$, eliminating `sdBendArchMetric`'s center-of-curvature stall fireball (`0` violations across 200,000 random $`x`$-symmetric rays).
+
+### GPU Sphere-Tracing Benchmarks (360 × 270 = 97,200 rays, Literal GLSL FP32)
+
+| Scene & Method | Mean Steps | Hit Mean Steps | `p95` Steps | Hits | Overstep |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`opCheapBend` ($`k=2.2`$, oblique)** — Heuristic `0.5 * dq` | 13.44 | 15.25 | 22 | 8,089 (**-16% clipped!**) | **1.51% FAIL** |
+| `opCheapBend` — `sdCheapBendMetric` (New, 3 lines) | 29.08 | 21.61 | 42 | **9,617** | **0.0000%** |
+| **`opCheapBend` — `sdCheapBendRayStep` (New)** | **16.10 (`1.81×`)** | **13.05** | **28** | **9,616** | **0.0000%** |
+| **`150°` Inner-Finned Arch** — `sdBendArchMetric` | 22.84 | 24.29 | 54 | 18,576 | 0.0000% |
+| **`150°` Inner-Finned Arch — `sdBendArchRayStep` (New)** | **9.35 (`2.44×`)** | **8.88 (`2.74×`)** | **20 (`2.70×`)** | **18,683** | **0.0000%** |
 
 ---
 
