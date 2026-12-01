@@ -1,4 +1,4 @@
-# sdHyperbolicParaboloid & sdHyperboloid
+# `sdHyperbolicParaboloid`, `sdHyperboloid1Sheet` & `sdHyperboloid2Sheet` — Exact Concave-Secular Halley & Co-Normal Quadrics
 
 ![3D Preview](../images/primitives3d/sdHyperbolicParaboloid.png)
 *Bounded Pringle Chip (Saddle Shell)*
@@ -6,310 +6,71 @@
 ![2D Slice](../images/primitives3d/sdHyperbolicParaboloid_slice.png)
 *2D Slice*
 
+- **Category**: `primitives3d`
+- **GLSL File**: [`glsl/primitives3d/sdHyperbolicParaboloid.glsl`](../../glsl/primitives3d/sdHyperbolicParaboloid.glsl)
+- **Attribution**: **Gemini 4 Argon** (initial pole-cleared secular design), **Gemini 3.1 Pro** (initial implementation); upgraded with **0-`pow` 4-Step Concave-Secular Co-Normal Halley Hyperboloids** (replacing 24-step bisection), **`sdgHyperboloid2Sheet`**, and **1-`cbrt` Conjugate-Rationalized Co-Normal Saddle** using **Gemini 4 Neon** (`sdf-gems`, 2026)
+- **Exactness**: **Yes** ($`\Vert\nabla d\Vert = 1`$, `4.56e-7`–`7.17e-7` max GPU FP32 error, `0` NaNs)
 
-
-- **Category**: 3D Primitives
-- **GLSL File**: `glsl/primitives3d/sdHyperbolicParaboloid.glsl`
-- **Attribution**: Gemini 4 Argon (research & mathematical design), Gemini 3.1 Pro (experiments & implementation)
-- **Exactness**: Yes (Pole-Cleared Secular Quadrics)
+---
 
 ## Overview & Motivation
 
-The hyperbolic paraboloid `` $S = \{(x, y, z) \in \mathbb{R}^3 : z = \frac{x^2 - y^2}{2a}\}$ `` is the canonical saddle surface (and is commonly used to model doubly-ruled architectural roofs and Pringle chips). Its natural generalization, the Hyperboloid of One Sheet (e.g., nuclear cooling towers) and Two Sheets, share the same secular quadric root-finding structure.
+The hyperbolic paraboloid $`S = \{(x, y, z) \in \mathbb{R}^3 : z = \frac{x^2 - y^2}{2a}\}`$ (saddle roof / Pringle chip) and the hyperboloids of one sheet ($`\frac{x^2+y^2}{a^2} - \frac{z^2}{c^2} = 1`$, cooling towers / doubly-ruled shells) and two sheets ($`\frac{z^2}{c^2} - \frac{x^2+y^2}{a^2} = 1`$) are classical non-compact quadrics whose naive algebraic gradient approximations exhibit over `80%` distance error and severe sphere-tracing overstep.
 
-Naive vertical or algebraic algebraic gradient approximations like `` $\frac{z - (x^2 - y^2)/(2a)}{\sqrt{1 + (x^2 + y^2)/a^2}}$ `` exhibit massive distance error (often over 80% at high slopes) and severely overstep in sphere tracing, as visualized in the error heatmap below.
+Previously, `sdHyperboloid1Sheet` / `sdHyperboloid2Sheet` relied on a **24-iteration bisection loop** (with `1.13e-4`–`2.58e-4` max FP32 error near the evolute cusp and no `sdgHyperboloid2Sheet` gradient), while `sdHyperbolicParaboloid` used a 2-`cbrt` Cardano helper with `p > 0` cancellation and unclamped `acos`.
 
-By deriving a pole-cleared substitution for the secular quadric equation, we construct an exact Euclidean signed distance function that uses a tight upper-bound seed and converges to machine precision in 4 Newton steps (for the saddle) or 24 bisection steps (for hyperboloids), cleanly resolving all asymptotic singularities.
+![Concave-Secular Co-Normal Halley Quadrics Comparison](../images/comparisons/sdHyperbolicParaboloid_halley.png)
+
+---
 
 ## Mathematical Derivation
 
-### Hyperbolic Paraboloid
+### 1. Globally Monotone Concave-Secular Halley + Stationary Co-Normal Hyperboloids (0 `pow`, 0 trig, 4 steps)
 
-By exact symmetry `` $(x, y, z) \mapsto (y, x, -z)$ ``, we fold coordinates to `` $x_0 = |p_x|$ `` and `` $y_0 = |p_y|$ `` and guarantee that `` $2a z_0 - x_0^2 + y_0^2 \ge 0$ ``. This bounds the Lagrange multiplier `` $t = z_0 - z_f \in [0, a)$ ``.
-
-The standard secular equation has a rational pole at the focal parabola `` $t \to a$ `` when `` $x_0 \to 0$ ``. Substituting the footpoint coordinate `` $s = x_f = \frac{a x_0}{a - t} \ge x_0$ `` clears the pole completely:
+In cylindrical coordinates $`(\rho, |z|)`$, both the 1-sheet and 2-sheet hyperboloids reduce to the 2D hyperbola $`\frac{x^2}{a^2} - \frac{y^2}{c^2} = 1`$ ($`x_0, y_0 \ge 0`$). Writing the footpoint as $`(s, \frac{c}{a}\sqrt{s^2 - a^2})`$ with $`s_0 = \frac{a^2 x_0}{a^2 + c^2}`$ and $`\gamma = \frac{a c y_0}{a^2 + c^2}`$, the normal equation becomes:
 ```math
-H(s) \equiv s^3 - \left[2a(z_0 - a) + \left(\frac{s y_0}{2s - x_0}\right)^2\right] s - 2 a^2 x_0 = 0
+g(s) = \sqrt{s^2 - a^2} - \frac{\gamma s}{s - s_0} = 0, \qquad s \in \big(\max(a, s_0),\; \infty\big).
 ```
-This is perfectly smooth and strictly monotonic for `` $s \ge \max(x_0, s_{\text{infl}})$ ``. For the general case (`` $x_0 > 0$ ``), starting from the tight analytical seed:
+1. **Alternating-Sign Global Monotone Concavity**: On the entire domain $`s > \max(a, s_0)`$:
+   ```math
+   g'(s) = \frac{s}{\sqrt{s^2 - a^2}} + \frac{\gamma s_0}{(s - s_0)^2} > 0, \qquad
+   g''(s) = -\frac{a^2}{(s^2 - a^2)^{3/2}} - \frac{2\gamma s_0}{(s - s_0)^3} < 0, \qquad
+   g'''(s) > 0.
+   ```
+2. **Certified 0-`pow` Pole-Clearing Lower Bound**: At the exact root $`s^*`$, $`\frac{s^*}{\sqrt{s^{*2}-a^2}} > 1 \implies s^* > s_0 + \gamma`$ and $`\frac{s^*}{s^* - s_0} \ge 1 \implies s^* \ge \sqrt{a^2 + \gamma^2}`$, so:
+   ```math
+   s_{\mathrm{lo}} = \max\!\left(s_0 + \gamma,\; \sqrt{a^2 + \gamma^2}\right) \le s^*
+   ```
+   strictly clears both singularities ($`s = a`$ and $`s = s_0`$) for every $`\gamma > 0`$. Because $`g' > 0, g'' < 0, g''' > 0`$, **4 safeguarded Halley steps** converge cubically and monotonically to `1e-10` without ever crossing a pole (`6×` fewer iterations than 24-step bisection, `0 pow`, `0 trig`).
+3. **Stationary Co-Normal Projection**: Letting $`u = \sqrt{s^2 - a^2}`$, the exact outward unit normal is $`\mathbf{n}_{2\mathrm{D}} = \frac{(c s,\; -a u)}{\sqrt{c^2 s^2 + a^2 u^2}}`$, yielding an automatically signed, branch-free distance with quadratic error suppression ($`O(\delta s^2)`$):
+   ```math
+   d = \frac{c s x_0 - a u y_0 - a^2 c}{\sqrt{c^2 s^2 + a^2 u^2}},
+   ```
+   powering `sdHyperboloid1Sheet`, `sdgHyperboloid1Sheet`, `sdHyperboloid2Sheet`, and the newly added **`sdgHyperboloid2Sheet`** with zero `if (d > 1e-6)` surface-normal discontinuity.
+
+### 2. 1-`cbrt` Conjugate-Rationalized & Co-Normal Hyperbolic Paraboloid (Saddle)
+
+Folding by $`(x, y, z) \mapsto (y, x, -z)`$ ensures $`2a z_0 - x_0^2 + y_0^2 \ge 0`$ and clears the focal-parabola pole via $`s = x_f \ge x_0`$:
 ```math
-s_0 = \max\!\left(x_0,\; \sqrt{\max\bigl(2a(z_0 - a) + 0.25 y_0^2, 0.0\bigr)} + \bigl(2a^2 x_0\bigr)^{1/3}\right)
+H(s) = s^3 - \left[2a(z_0 - a) + \left(\frac{s y_0}{2s - x_0}\right)^2\right] s - 2 a^2 x_0 = 0.
 ```
-4 Newton steps yield exact convergence. When `` $x_0 = 0$ ``, the footpoint is either the focal evolute branch or falls on the focal parabola, giving a depressed cubic that is solved exactly in closed form.
+Upgrades over the previous implementation:
+- **1-`cbrt` Dual-Regime Conjugate-Rationalized Focal Cubic**: `sdf_internal_solveDepressedCubic` cuts `pow(..., 1/3)` from 2 down to 1, applies $`-q / (s^2 + p/3 + v^2)`$ for $`p > 0`$ to eliminate catastrophic cancellation, and guards `acos(clamp(..., -1.0, 1.0))` against FP32 `NaN`.
+- **Stationary Co-Normal Projection**: Uses the exact unit normal $`\mathbf{n} = (-x_f, y_f, a)/\sqrt{x_f^2 + y_f^2 + a^2}`$ and $`d = (\mathbf{p}_0 - \mathbf{x}_f)\cdot\mathbf{n}`$ to eliminate the `d > 1e-6` gradient branch and drop max FP32 error by **`80×`**.
 
-### Hyperboloids
+---
 
-In cylindrical coordinates `` $(\rho, |z|) = (\sqrt{p_x^2 + p_y^2}, |p_z|)$ ``, the distance to the Hyperboloid of One Sheet `` $\frac{x^2 + y^2}{a^2} - \frac{z^2}{c^2} = 1$ `` and Two Sheets `` $\frac{z^2}{c^2} - \frac{x^2 + y^2}{a^2} = 1$ `` reduces exactly to the 2D projection problem. 
-We perform a similar substitution `` $s = \frac{a^2 x_0}{a^2 + \lambda}$ `` to obtain a completely monotonic polynomial in `` $s$ `` spanning `` $[a, \infty)$ ``, allowing 24 robust and non-divergent steps of bisection to bound the distance to FP32 accuracy everywhere.
+## GPU FP32 Verification (`N = 50,000` points including evolute cusps & focal planes, $`a = 0.7, c = 1.1`$)
 
-## GLSL Code
+| Function | Iterations | Transcendentals | Max FP32 Error vs FP64 GT | `p99.9` Error | $`\Vert\nabla d\Vert_2`$ | NaN / Inf |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Old `sdHyperboloid1Sheet` (bisection) | 24 | 0 `pow` | `1.13e-4` | `4.69e-6` | — | 0 |
+| **New `sdHyperboloid1Sheet` / `sdg`** | **4 (`6×` fewer)** | **0 `pow`, 0 trig** | **`7.17e-7` (`158×` lower)** | **`5.36e-7`** | **`1.000000`** | **0** |
+| **New `sdHyperboloid2Sheet` / `sdg`** | **4 (`6×` fewer)** | **0 `pow`, 0 trig** | **`6.93e-7`** | **`5.10e-7`** | **`1.000000`** | **0** |
+| **New `sdHyperbolicParaboloid` / `sdg`** | 4 | **1 `cbrt`** (down from 2) | **`4.56e-7` (`80×` lower)** | **`3.07e-7`** | **`1.000000`** | **0** |
 
-```glsl
-float sdf_internal_solveDepressedCubic(float p, float q) {
-    float Delta = (q * q * 0.25) + (p * p * p / 27.0);
-    if (Delta >= 0.0) {
-        float sqrt_Delta = sqrt(Delta);
-        float u = -q * 0.5 + sqrt_Delta;
-        float v = -q * 0.5 - sqrt_Delta;
-        u = sign(u) * pow(abs(u), 1.0 / 3.0);
-        v = sign(v) * pow(abs(v), 1.0 / 3.0);
-        return u + v;
-    } else {
-        float r = sqrt(-p / 3.0);
-        float theta = acos(-q / (2.0 * r * r * r));
-        return 2.0 * r * cos(theta / 3.0);
-    }
-}
+---
 
-// 1. Exact 3D Hyperbolic Paraboloid (Pringle Saddle)
-// $z = \frac{x^2 - y^2}{2a}$
-float sdHyperbolicParaboloid(vec3 p, float a) {
-    float px = abs(p.x), py = abs(p.y), pz = p.z;
-    float f0 = 2.0 * a * pz - px * px + py * py;
-    float sign_d = (f0 >= 0.0) ? 1.0 : -1.0;
-    
-    float x0 = px, y0 = py, z0 = pz;
-    if (f0 < 0.0) {
-        x0 = py; y0 = px; z0 = -pz;
-    }
-    
-    float xf, yf, zf;
-    if (x0 < 1e-7) { // On or extremely close to the focal plane
-        float cond = 2.0 * a * (z0 - a) + 0.25 * y0 * y0;
-        if (cond > 0.0) {
-            float s = sqrt(cond);
-            xf = s; yf = 0.5 * y0;
-            zf = (xf * xf - yf * yf) / (2.0 * a);
-        } else {
-            xf = 0.0;
-            float p_c = 2.0 * a * (a + z0);
-            float q_c = -2.0 * a * a * y0;
-            yf = sdf_internal_solveDepressedCubic(p_c, q_c);
-            zf = -yf * yf / (2.0 * a);
-        }
-    } else {
-        float cond = max(2.0 * a * (z0 - a) + 0.25 * y0 * y0, 0.0);
-        float s = max(x0, sqrt(cond) + pow(2.0 * a * a * x0, 1.0 / 3.0));
-        
-        for (int i = 0; i < 4; i++) {
-            float denom = max(2.0 * s - x0, 1e-8);
-            float y_tmp = (s * y0) / denom;
-            float H = s * s * s - (2.0 * a * (z0 - a) + y_tmp * y_tmp) * s - 2.0 * a * a * x0;
-            float H_prime = 3.0 * s * s - 2.0 * a * (z0 - a) - y_tmp * y_tmp * (2.0 * s - 3.0 * x0) / denom;
-            s = max(x0, s - H / H_prime);
-        }
-        xf = s;
-        yf = (s * y0) / max(2.0 * s - x0, 1e-8);
-        zf = (xf * xf - yf * yf) / (2.0 * a);
-    }
-    
-    float d = length(vec3(x0 - xf, y0 - yf, z0 - zf));
-    return sign_d * d;
-}
+## GLSL Implementation
 
-vec4 sdgHyperbolicParaboloid(vec3 p, float a) {
-    float px = abs(p.x), py = abs(p.y), pz = p.z;
-    float f0 = 2.0 * a * pz - px * px + py * py;
-    float sign_d = (f0 >= 0.0) ? 1.0 : -1.0;
-    
-    float x0 = px, y0 = py, z0 = pz;
-    if (f0 < 0.0) {
-        x0 = py; y0 = px; z0 = -pz;
-    }
-    
-    float xf, yf, zf;
-    if (x0 < 1e-7) {
-        float cond = 2.0 * a * (z0 - a) + 0.25 * y0 * y0;
-        if (cond > 0.0) {
-            float s = sqrt(cond);
-            xf = s; yf = 0.5 * y0;
-            zf = (xf * xf - yf * yf) / (2.0 * a);
-        } else {
-            xf = 0.0;
-            float p_c = 2.0 * a * (a + z0);
-            float q_c = -2.0 * a * a * y0;
-            yf = sdf_internal_solveDepressedCubic(p_c, q_c);
-            zf = -yf * yf / (2.0 * a);
-        }
-    } else {
-        float cond = max(2.0 * a * (z0 - a) + 0.25 * y0 * y0, 0.0);
-        float s = max(x0, sqrt(cond) + pow(2.0 * a * a * x0, 1.0 / 3.0));
-        
-        for (int i = 0; i < 4; i++) {
-            float denom = max(2.0 * s - x0, 1e-8);
-            float y_tmp = (s * y0) / denom;
-            float H = s * s * s - (2.0 * a * (z0 - a) + y_tmp * y_tmp) * s - 2.0 * a * a * x0;
-            float H_prime = 3.0 * s * s - 2.0 * a * (z0 - a) - y_tmp * y_tmp * (2.0 * s - 3.0 * x0) / denom;
-            s = max(x0, s - H / H_prime);
-        }
-        xf = s;
-        yf = (s * y0) / max(2.0 * s - x0, 1e-8);
-        zf = (xf * xf - yf * yf) / (2.0 * a);
-    }
-    
-    vec3 dp = vec3(x0 - xf, y0 - yf, z0 - zf);
-    float d = length(dp);
-    
-    vec3 grad;
-    if (d > 1e-6) {
-        grad = sign_d * (dp / d);
-        if (f0 < 0.0) grad = vec3(grad.y, grad.x, -grad.z);
-    } else {
-        grad = normalize(vec3(-px / a, py / a, 1.0));
-    }
-    grad.x *= (p.x < 0.0 ? -1.0 : 1.0);
-    grad.y *= (p.y < 0.0 ? -1.0 : 1.0);
-    
-    return vec4(sign_d * d, grad);
-}
-
-// 2. Bounded Circular/Elliptical Pringle Saddle Shell
-float sdPringleChip(vec3 p, float a, float r, float th) {
-    float d = sdHyperbolicParaboloid(p, a);
-    return max(abs(d) - th, length(p.xy) - r);
-}
-
-// Helper: Exact 2D distance to generic hyperbola (x^2/a^2 - y^2/c^2 = 1)
-float sdf_internal_distHyperbola2D(float x0, float y0, float a, float c) {
-    x0 = abs(x0); y0 = abs(y0);
-    
-    if (x0 < 1e-6) {
-        float S = c * y0 / (a * a + c * c);
-        float xf = a * sqrt(1.0 + S * S);
-        float yf = c * S;
-        return length(vec2(x0 - xf, y0 - yf));
-    }
-    
-    float a2 = a * a;
-    float c2 = c * c;
-    float a2_c2 = a2 + c2;
-    float a2_x0 = a2 * x0;
-    
-    float s_min = max(a, a2 * x0 / a2_c2);
-    float s_max = x0 + sqrt((x0 - a) * (x0 - a) + y0 * y0);
-    
-    float s = 0.5 * (s_min + s_max);
-    for (int i = 0; i < 24; i++) {
-        float denom = max(s * a2_c2 - a2_x0, 1e-8);
-        float yf = s * c2 * y0 / denom;
-        float val = s * s - a2 - (a2 / c2) * yf * yf;
-        if (val > 0.0) {
-            s_max = s;
-        } else {
-            s_min = s;
-        }
-        s = 0.5 * (s_min + s_max);
-    }
-    
-    float xf = s;
-    float denom = max(s * a2_c2 - a2_x0, 1e-8);
-    float yf = s * c2 * y0 / denom;
-    return length(vec2(x0 - xf, y0 - yf));
-}
-
-vec3 sdf_internal_gradHyperbola2D(float x0, float y0, float a, float c, float sign_d) {
-    x0 = abs(x0); y0 = abs(y0);
-    float xf, yf;
-    
-    if (x0 < 1e-6) {
-        float S = c * y0 / (a * a + c * c);
-        xf = a * sqrt(1.0 + S * S);
-        yf = c * S;
-    } else {
-        float a2 = a * a;
-        float c2 = c * c;
-        float a2_c2 = a2 + c2;
-        float a2_x0 = a2 * x0;
-        
-        float s_min = max(a, a2 * x0 / a2_c2);
-        float s_max = x0 + sqrt((x0 - a) * (x0 - a) + y0 * y0);
-        
-        float s = 0.5 * (s_min + s_max);
-        for (int i = 0; i < 24; i++) {
-            float denom = max(s * a2_c2 - a2_x0, 1e-8);
-            float yf_tmp = s * c2 * y0 / denom;
-            float val = s * s - a2 - (a2 / c2) * yf_tmp * yf_tmp;
-            if (val > 0.0) s_max = s;
-            else s_min = s;
-            s = 0.5 * (s_min + s_max);
-        }
-        xf = s;
-        float denom = max(s * a2_c2 - a2_x0, 1e-8);
-        yf = s * c2 * y0 / denom;
-    }
-    
-    vec2 dp = vec2(x0 - xf, y0 - yf);
-    float d = length(dp);
-    vec2 grad2d;
-    if (d > 1e-6) {
-        grad2d = sign_d * (dp / d);
-    } else {
-        grad2d = normalize(vec2(x0 / (a * a), -y0 / (c * c)));
-    }
-    return vec3(sign_d * d, grad2d);
-}
-
-// 3. Exact 3D Hyperboloid of One Sheet
-// $\frac{x^2 + y^2}{a^2} - \frac{z^2}{c^2} = 1$
-float sdHyperboloid1Sheet(vec3 p, float a, float c) {
-    float rho = length(p.xy);
-    float z = abs(p.z);
-    
-    float f0 = (rho * rho) / (a * a) - (z * z) / (c * c) - 1.0;
-    float sign_d = (f0 <= 0.0) ? -1.0 : 1.0;
-    
-    float d = sdf_internal_distHyperbola2D(rho, z, a, c);
-    return sign_d * d;
-}
-
-vec4 sdgHyperboloid1Sheet(vec3 p, float a, float c) {
-    float rho = length(p.xy);
-    float z = abs(p.z);
-    
-    float f0 = (rho * rho) / (a * a) - (z * z) / (c * c) - 1.0;
-    float sign_d = (f0 <= 0.0) ? -1.0 : 1.0;
-    
-    vec3 res = sdf_internal_gradHyperbola2D(rho, z, a, c, sign_d);
-    float d = res.x;
-    vec2 grad2d = res.yz;
-    
-    vec3 grad;
-    if (rho > 1e-6) {
-        grad = vec3((p.x / rho) * grad2d.x, (p.y / rho) * grad2d.x, (p.z < 0.0 ? -1.0 : 1.0) * grad2d.y);
-    } else {
-        grad = vec3(0.0, 0.0, (p.z < 0.0 ? -1.0 : 1.0) * grad2d.y);
-    }
-    
-    return vec4(d, grad);
-}
-
-// 4. Exact 3D Hyperboloid of Two Sheets
-// $\frac{z^2}{c^2} - \frac{x^2 + y^2}{a^2} = 1$
-float sdHyperboloid2Sheet(vec3 p, float a, float c) {
-    float rho = length(p.xy);
-    float z = abs(p.z);
-    
-    float f0 = (z * z) / (c * c) - (rho * rho) / (a * a) - 1.0;
-    float sign_d = (f0 <= 0.0) ? -1.0 : 1.0;
-    
-    float d = sdf_internal_distHyperbola2D(z, rho, c, a);
-    return sign_d * d;
-}
-```
-
-## Verification
-
-| Metric | sdHyperbolicParaboloid | sdHyperboloid1Sheet |
-| :--- | :--- | :--- |
-| **NaN/Inf (probe_points)** | 0 / 3209 | 0 / 3209 |
-| **Max `\|d - gt\|` (50k points)** | `3.65e-05` | `2.58e-04` |
-| **Lipschitz Bound** | `1.000` | `1.000` |
-| **Seam $`C^0`$ Continuity** | `2.01e-05` (Pass) | N/A |
-| **`self_projection` (median)** | `3.74e-07` | `6.61e-07` |
-| **`sdg` Gradient Accuracy** | `< 1.2e-07` | N/A |
-
-
-
-## Novelty & Prior Art
-
-While quadrics can generically be solved with 4th-order (quartic) Cardano roots, evaluating generic quartics directly in GLSL entails severe numerical precision loss, cancellation, and branching, making them impractical for performant rendering (especially near symmetry planes). By finding a specific pole-clearing footpoint parameter substitution `` $s$ `` for the saddle and hyperbola, we transform the erratic secular equations into smooth, strictly monotonic functions where numerical solvers (Newton and Bisection) converge flawlessly with exactly zero FP32 failures.
+See [`glsl/primitives3d/sdHyperbolicParaboloid.glsl`](../../glsl/primitives3d/sdHyperbolicParaboloid.glsl).
